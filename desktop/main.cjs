@@ -1,20 +1,25 @@
-const { app, BrowserWindow, dialog, shell } = require('electron')
+const { app, BrowserWindow, dialog, shell, Menu } = require('electron')
 const { spawn, spawnSync } = require('node:child_process')
-const { watch } = require('node:fs')
+const { watch, existsSync, readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { createInterface } = require('node:readline')
 const { setTimeout: delay } = require('node:timers/promises')
 
-const dev = !app.isPackaged
+const { pathToFileURL } = require('node:url')
+const { createRequire } = require('node:module')
+const sourceConfig = join(app.getPath('userData'), 'source-folder.txt')
+const source = app.isPackaged && existsSync(sourceConfig) ? readFileSync(sourceConfig, 'utf8') : ''
+const dev = !app.isPackaged || Boolean(source)
 const win = process.platform === 'win32'
-const root = app.getAppPath()
+const root = source || app.getAppPath()
 let window, service, vite, timer
 let quitting = false
 
 function fail(error) {
   if (quitting) return
   console.error(error)
-  dialog.showErrorBox('PaperThread 启动失败', String(error))
+  if (source) writeFileSync(sourceConfig, '')
+  dialog.showErrorBox('PaperThread 启动失败', String(error) + (source ? '\n已解除源码关联，下次打开将使用安装版。' : ''))
   app.quit()
 }
 
@@ -55,12 +60,41 @@ function stopBackend(child) {
   else child.kill()
 }
 
+function setupSourceMenu() {
+  if (!app.isPackaged) return
+  const template = process.platform === 'darwin' ? [{ role: 'appMenu' }] : []
+  template.push({ label: '工作目录', submenu: [
+    { label: '关联本地源码…', click: async () => {
+      const { canceled, filePaths } = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+      if (canceled) return
+      const folder = filePaths[0]
+      const required = ['desktop/server.py', 'node_modules/vite/package.json',
+        win ? '.venv/Scripts/python.exe' : '.venv/bin/python']
+      if (!required.every(file => existsSync(join(folder, file)))) {
+        dialog.showErrorBox('源码目录尚未初始化', '请选择已安装开发依赖的 PaperThread 仓库。安装版可直接使用，源码初始化方法见 README。')
+        return
+      }
+      writeFileSync(sourceConfig, folder)
+      app.relaunch()
+      app.quit()
+    }},
+    { label: '切回安装版', enabled: Boolean(source), click: () => {
+      writeFileSync(sourceConfig, '')
+      app.relaunch()
+      app.quit()
+    }},
+  ]}, { role: 'editMenu' }, { role: 'viewMenu' })
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
 async function launch() {
+  setupSourceMenu()
   const urlBackend = await startBackend()
   let url = urlBackend
   if (!url) return
   if (dev) {
-    const { createServer } = await import('vite')
+    const resolve = createRequire(join(root, 'package.json')).resolve
+    const { createServer } = await import(pathToFileURL(resolve('vite')).href)
     vite = await createServer({ root, server: {
       host: '127.0.0.1', port: 5196, proxy: { '/api': url },
     } })
@@ -79,14 +113,14 @@ async function launch() {
         stopBackend(old)
       }, 400)
     })
-    watch(__dirname, (_, file) => {
+    watch(join(root, 'desktop'), (_, file) => {
       if (['main.cjs', 'server.py'].includes(file) && !quitting) {
         app.relaunch()
         app.quit()
       }
     })
   }
-  window = new BrowserWindow({ width: 1350, height: 900, autoHideMenuBar: true })
+  window = new BrowserWindow({ width: 1350, height: 900, autoHideMenuBar: !app.isPackaged })
   window.webContents.setWindowOpenHandler(({ url: link }) => {
     if (link.startsWith('blob:') || link.startsWith(new URL(url).origin + '/api/pdf/'))
       return { action: 'allow' }

@@ -32,6 +32,10 @@
 - **启动和验证**。PaperThread 下首次执行 `uv venv --python 3.13` 和 `uv pip install -r requirements.txt`，运行 `.venv/bin/python -m uvicorn backend.api:app --port 8196` 并启动上述 Vite 服务。默认 SQLite，可配置 MySQL、Neo4j 和模型，见 README。`.venv/bin/python -m pytest -q` 通过 10 项，前端构建通过。Edge 实测 1706.03762 上传、手动链接、报告恢复、40 条引用图谱与样本入口。Edge 复测深度学习检索、排序、375px 上传、10 条展开到 40 条及图谱，开放 PDF 下载与原文件一致。隔离 MySQL 已验证写入和读取，Neo4j 同一任务写入两次与 NetworkX 计数一致，测试实例已停止。
 - **下一步**。在队友的 Windows 电脑确认新界面和热更新。后续再验证知网机构登录与 PDF 导入，优化多栏、无编号书目及不同版本的匹配。外部 429 和标题不匹配会产生 partial 报告。大模型归纳目前仅验证模拟响应。
 
+## 安装与源码联动
+
+GitHub Releases 提供独立安装包。安装版可以通过「工作目录」关联已初始化依赖的本地源码仓库。Vue 热更新，Python 服务重载。关联不执行 Git 拉取或推送。
+
 ## 两人协作与 Git 规则
 
 - 唯一日常开发、合并和推送目标是 main。除非用户明确要求尝试其他分支，禁止新建分支、切到其他分支修改、合并到其他分支或推送其他分支。不得强推或覆盖队友改动。
