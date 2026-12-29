@@ -1,0 +1,34 @@
+name: Windows desktop
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v6
+      - run: npm ci
+      - run: npm run desktop:setup
+      - name: Check desktop shortcut and local API
+        shell: pwsh
+        run: |
+          $link = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'PaperThread.lnk'
+          Start-Process $link
+          try {
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep 1
+              if (Get-Process electron | Where-Object MainWindowTitle -Like 'PaperThread*') {
+                $response = Invoke-WebRequest http://127.0.0.1:5196/api/jobs/missing -SkipHttpErrorCheck
+                if ($response.StatusCode -eq 404 -and $response.Content -match '任务不存在') { return }
+              }
+            }
+            throw 'PaperThread did not start'
+          } finally {
+            Get-Process electron | Where-Object MainWindowTitle -Like 'PaperThread*' | ForEach-Object { taskkill /PID $_.Id /T /F }
+          }
+      - run: npm run desktop:pack
