@@ -5,7 +5,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "desktop:dev": "electron .",
+    "desktop:setup": "node desktop/setup.js",
+    "desktop:pack": "npm run build && node desktop/pack.js && electron-builder --config desktop/builder.yml --publish never"
   },
   "dependencies": {
     "@lucide/vue": "^1.96.0",
@@ -15,6 +18,13 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.1.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "vite": "^8.4.6"
-  }
+  },
+  "version": "0.1.0",
+  "main": "desktop/main.cjs",
+  "productName": "PaperThread",
+  "description": "PaperThread 学术论文辅助阅读与知识脉络梳理工具",
+  "author": "PaperThread"
 }

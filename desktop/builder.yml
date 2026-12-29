@@ -1,0 +1,17 @@
+appId: org.paperthread.desktop
+productName: PaperThread
+directories:
+  output: release
+files:
+  - desktop/main.cjs
+  - '!node_modules/**'
+extraResources:
+  - from: build/bin/service
+    to: service
+  - from: dist
+    to: web
+mac:
+  target: dmg
+win:
+  target: nsis
+electronDist: node_modules/electron/dist

@@ -1,0 +1,283 @@
+import asyncio
+import time
+
+import httpx
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from backend import api, store
+from backend.analysis import analyze
+from backend.graph import network, snapshot
+from backend.papers import LocalFallback, contexts, identifiers, level, unique
+from backend.sources import ArxivClient, CrossRefClient, Fetch, full
+
+
+@pytest.fixture(autouse=True)
+def local(tmp_path, monkeypatch):
+    db = create_engine("sqlite:///" + str(tmp_path / "test.sqlite"))
+    monkeypatch.setattr(api, "db", db)
+    monkeypatch.setattr(store, "db", db)
+    for name in ("LLM_URL", "NEO4J_URI", "OPENALEX_KEY", "S2_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    store.schema.create_all(db)
+    yield
+    db.dispose()
+
+
+def pdf():
+    with pymupdf.open() as d:
+        page = d.new_page()
+        page.insert_text(
+            (40, 50),
+            "Study\nMethods\nWe propose a new approach [1-2].\nReferences\n[1] Jane Doe. Deep Learning Models. 2021.\n[2] John Doe. Some Other Model. 2022.",
+        )
+        return d.tobytes()
+
+
+def test_alignment():
+    a = dict(title="A: Study", year=2020, authors=["J. Doe"])
+    b = dict(title="A Study", year=2020, authors=["J Doe"], doi="10.1234/xyz")
+    assert len(unique([a, b])) == 1
+    assert len(unique([a, dict(b, doi="10.1234/abc")])) == 2
+    assert identifiers("https://doi.org/10.1234/XYZ.") == {"doi": "10.1234/xyz"}
+    assert identifiers("arXiv:1706.03762v7") == {"arxiv": "1706.03762"}
+
+
+def test_graph_and_context():
+    p = LocalFallback.parse(pdf())
+    assert len(p["refs"]) == 2
+    for r in p["refs"]:
+        assert contexts(p, r)[0]["page"] == 1
+        r.update(authors=["A Smith", "a smith", "B Doe"], keywords=["AI", "ML"])
+    data = snapshot(p, p["refs"])
+    g = network(data)
+    assert g["author:asmith"]["author:bdoe"]["合作"]["weight"] == 2
+    assert g["keyword:ai"]["keyword:ml"]["共现"]["weight"] == 2
+    assert len(data["papers"][data["center"]]["refs"]) == 2
+
+
+def test_arxiv_and_cache():
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        if req.url.host == "arxiv.org":
+            return httpx.Response(200, content=pdf())
+        assert req.url.params["search_query"] == 'ti:"Study"'
+        return httpx.Response(
+            200,
+            text='<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Study</title><published>2022-01-01</published><summary>Study summary</summary><id>http://arxiv.org/abs/2201.12345v2</id></entry></feed>',
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            f = Fetch(c)
+            for _ in range(2):
+                row = await ArxivClient().lookup(f, {"title": "Study"})
+                await full(f, row)
+                assert level(row) == "full_text_ready"
+            assert len(calls) == 2
+
+    asyncio.run(run())
+
+
+def test_crossref_conference():
+    async def run():
+        def handler(req):
+            return httpx.Response(
+                200,
+                json={
+                    "message": {
+                        "items": [
+                            dict(
+                                title=["ACL paper"],
+                                issued={"date-parts": [[2019]]},
+                                URL="https://doi.org/10.1234/acl",
+                                DOI="10.1234/acl",
+                            )
+                        ]
+                    }
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            p = await CrossRefClient().lookup(Fetch(c), dict(title="ACL paper"))
+            assert level(p) == "metadata_only"
+            assert p["doi"] == "10.1234/acl"
+
+    asyncio.run(run())
+
+
+def test_batch_and_403():
+    fetched = []
+
+    def handler(req):
+        if req.url.host == "api.semanticscholar.org":
+            refs = [
+                dict(
+                    title=f"Paper {i}",
+                    year=2019,
+                    paperId=str(i),
+                    abstract="A research problem.",
+                    citationCount=i,
+                    openAccessPdf={"url": f"https://aclanthology.org/{i}.pdf"},
+                )
+                for i in range(45)
+            ]
+            return httpx.Response(
+                200,
+                json=dict(
+                    title="Target", abstract="We propose an algorithm.", references=refs
+                ),
+            )
+        if req.url.host == "api.openalex.org":
+            return httpx.Response(
+                200,
+                json=dict(
+                    title="Target", id="https://openalex.org/W1", doi="10.1234/main"
+                ),
+            )
+        if req.url.host == "export.arxiv.org":
+            return httpx.Response(200, text="<feed/>")
+        fetched.append(req.url.path)
+        return httpx.Response(403)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            state = await analyze(
+                "job", "10.1234/main", None, [], 6, True, lambda x: None, Fetch(c)
+            )
+            assert state == "partial"
+            r = store.read("report", "job")
+            assert len(r["cards"]) == 6 and len(r["others"]) == 39
+            assert set(r["others"][0]) == {"title", "year", "one_line_summary"}
+            assert len(fetched) == 6 and "/44.pdf" in fetched
+            assert all(x["source_tier"] == "abstract_only" for x in r["cards"])
+            assert "HTTP 403" in r["markdown"]
+
+    asyncio.run(run())
+
+
+def test_queue_upload():
+    with TestClient(api.app) as client:
+        assert (
+            client.post(
+                "/api/jobs", data={"links": "javascript:alert()", "query": "x"}
+            ).status_code
+            == 422
+        )
+        res = client.post(
+            "/api/jobs",
+            files={"file": ("demo.pdf", pdf())},
+            data={"online": "false", "links": "https://github.com/example/project"},
+        )
+        assert res.status_code == 202
+        url = "/api/jobs/" + res.json()["id"]
+        for _ in range(100):
+            if client.get(url).json()["status"] == "done":
+                break
+            time.sleep(0.02)
+        assert client.get(url + "/report").json()["urls"] == [
+            "https://github.com/example/project"
+        ]
+        assert len(client.get(url + "/graph").json()["papers"]) == 3
+
+
+def test_rate_limit_retry_and_no_manual_fetch():
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.host)
+        return httpx.Response(429 if len(calls) == 1 else 200, text="ok")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            f = Fetch(c)
+            assert await f.get("https://api.crossref.org/works") == "ok"
+            with pytest.raises(ValueError, match="手动上传"):
+                await full(f, dict(oa=["https://www.cnki.net/example.pdf"]))
+            assert calls == ["api.crossref.org"] * 2
+
+    asyncio.run(run())
+
+
+def test_reducer_input(monkeypatch):
+    import json
+
+    from backend.analysis import reduce_model
+
+    original = httpx.AsyncClient
+
+    def handler(req):
+        body = json.loads(req.content)
+        payload = json.loads(body["messages"][1]["content"])
+        assert set(payload) == {"claims", "cards"}
+        assert "unrelated" not in str(payload)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "[R1] 仅摘要推断"}}]}
+        )
+
+    monkeypatch.setenv("LLM_URL", "https://example.org/chat")
+    monkeypatch.setenv("LLM_MODEL", "test")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(handler)),
+    )
+    r = dict(
+        claims=[{"page": 1, "text": "We present a model."}],
+        cards=[{"contexts": []}],
+        others=["unrelated"],
+    )
+    assert asyncio.run(reduce_model(r)) == "[R1] 仅摘要推断"
+
+
+def test_search_ids_and_order():
+    from backend.search import rank, search_terms
+
+    assert identifiers("Semantic Scholar: " + "a" * 40) == {"s2": "a" * 40}
+    assert identifiers("OpenAlex:W123") == {"openalex": "W123"}
+    assert identifiers("CorpusId:123") == {"s2": "CorpusId:123"}
+    assert search_terms("如何解决深度学习中的过拟合？") == "deep learning overfitting"
+    rows = [
+        dict(title="Deep learning", position=1, cited=10),
+        dict(title="Deep learning review", position=2, cited=5000),
+        dict(title="Unrelated", position=0, cited=200000),
+    ]
+    assert [x["cited"] for x in rank(rows, "deep learning")] == [5000, 10, 200000]
+
+
+def test_partial_search():
+    from backend.search import search
+
+    class Fake:
+        async def get(self, *args, **kw):
+            raise TimeoutError()
+
+        async def json(self, url, *args, **kw):
+            if "openalex" in url:
+                return {
+                    "results": [
+                        {
+                            "id": "https://openalex.org/W123",
+                            "title": "Deep Learning",
+                            "doi": "10.1234/example",
+                        }
+                    ]
+                }
+            if "semanticscholar" in url:
+                return {
+                    "data": [
+                        {
+                            "title": "Deep Learning",
+                            "externalIds": {"DOI": "10.1234/example"},
+                        }
+                    ]
+                }
+            raise TimeoutError()
+
+    result = asyncio.run(search(Fake(), "深度学习"))
+    assert len(result["items"]) == 1 and len(result["errors"]) == 2
+    assert result["items"][0]["sources"] == ["OpenAlex", "Semantic Scholar"]

@@ -1,21 +1,91 @@
 # PaperThread｜学术论文辅助阅读与知识脉络梳理工具
 
-面向科研工作者与研究生的学术论文阅读辅助项目。项目计划结合 PDF 文本解析、大语言模型与知识图谱，帮助用户提取论文摘要和核心贡献，并梳理文献之间的引用与主题关联。
+上传文字版 PDF 或输入论文标题、arXiv ID、DOI、OpenAlex ID。完成分析后，阅读页展示论文题录、原文摘要、PDF 入口和参考文献。点击右上角「3D 分层知识图谱」查看本次图谱。首页右上角「更多选项」中的「样本图谱」独立保留原来的 OpenAlex 演示库。
 
-## 三层知识图谱
+## 桌面版快速开始（Mac / Windows）
 
-使用 Vue 3、[kgstrata](https://github.com/iiwish/kgstrata) 和 Three.js。在仓库目录执行以下命令，用支持 WebGL 2 的浏览器打开终端显示的地址。
+两人使用同一个 master 分支。先安装 Git、Node.js 24 或 26 和 uv。在终端或 Windows 命令提示符（cmd）执行以下命令。已经有仓库的同学直接在仓库内执行最后两行。
 
 ```sh
+git clone https://github.com/Mafh1024/PaperThread.git
+cd PaperThread
+npm ci
+npm run desktop:setup
+```
+
+初始化会准备 Python 3.13、Electron 和打包工具，在系统桌面创建 **PaperThread**。双击即可启动本机源码，关闭主窗口会停止本次服务。也可以运行 `npm run desktop:dev` 查看日志。快捷方式依赖仓库，移动仓库后重新执行 setup。Mac 首次启动需允许访问桌面目录。
+
+- 改 Vue/CSS 可直接看效果。改 backend 下的 Python 文件会重启服务，重新发起查询即可，运行中的任务会中断。改 desktop/main.cjs 或 server.py 会重启窗口。
+- 依赖变化时先退出软件，再执行 `npm ci` 和 `npm run desktop:setup`。两人各自安装依赖，禁止同步 node_modules 和 .venv。
+- 开发版和网页开发服务共用仓库下的 SQLite，避免同时处理分析任务。独立版将数据保存在系统应用数据目录。
+- 需要独立安装包时在目标系统执行 `npm run desktop:pack`。输出在 release 下，Mac 为 DMG，Windows 为 NSIS EXE。独立版包含打包时的源码快照，日常开发请用桌面快捷方式。
+
+## 两人协作
+
+先读 [AGENTS.md](AGENTS.md) 和 [写作.md](写作.md)。已有旧 main 的队友先检查 `git status`，保存本地工作后在原 main 上执行以下一次性迁移（本地尚无 master 时）。
+
+```sh
+git fetch origin
+git branch -m main master
+git branch -u origin/master master
+git remote set-head origin master
+git pull --ff-only
+```
+
+日常开始前在干净的 master 上执行 `git pull --ff-only origin master`。每次修改都在写作.md 追加记录，与对应文件一起提交。推送前先 `git pull --rebase origin master`，如有冲突保留双方内容并复测，最后 `git push origin master`。无需另建分支。
+
+源码按职责组织。src 是界面，backend 是 Python 服务，desktop 是双端启动与打包，public 存样本，scripts 存数据脚本，tests 存测试。生成目录不提交。
+
+## 检索与阅读
+
+首页默认自动识别 DOI、arXiv、OpenAlex W 编号、Semantic Scholar 40 位 ID 和 CorpusId:数字。完整长标题精确匹配后进入单篇，容易重名的短标题可选「单篇」。选择「主题」按关键词或问题查找。常见中文领域有英文检索词映射，其他查询使用原词。上传时显示浏览器发送进度，传输完成后显示服务端任务阶段。
+
+- `GET /api/search?q=深度学习&topic=true` 并行检索四个平台的首批候选，合并去重后按 75% 相关性（标题匹配和来源排名）与 25% 对数被引量排序。未返回被引量的记录不加被引分。筛选数量仅代表本批，平台被引统计口径可能不同。
+- `GET /api/paper/{id}` 返回题录和书目。参考文献先显示 10 条，缺少稳定地址时跳转到 Google Scholar 题名检索。右上角打开以当前论文为中心的三层图谱。
+- `GET /api/pdf/{id}` 下载取得的开放全文，缓存于 .pdf-cache。用户上传的原始文件仅在本次页面中通过浏览器临时地址下载。没有可用全文时仅展示已有来源。
+
+## 单独启动网页版
+
+使用 Python 3.13、Node.js 和支持 WebGL 2 的浏览器。在仓库根目录启动两个终端。
+
+```sh
+# 终端一，首次运行先创建环境并安装依赖
+uv venv --python 3.13
+uv pip install -r requirements.txt
+.venv/bin/python -m uvicorn backend.api:app --port 8196
+```
+
+```sh
+# 终端二
 npm ci
 npm run dev -- --port 5186
 ```
 
-运行 `npm run build` 生成静态站点到 dist。默认读取 public/papers.json，无需启动数据库。数据来自本地 PaperThread 的 OpenAlex 样本，保留论文和作者 ID。更新快照时，可对已启动的同结构数据库执行 `python3 scripts/export.py -u 用户名 -p`，其他 MySQL 客户端连接选项可一并传入。
+打开 http://localhost:5186 。Vite 将 /api 转发到后端。生产构建执行 `npm run build`，部署 dist 时同样需要反向代理 /api。接口文档位于 http://127.0.0.1:8196/docs 。运行 `.venv/bin/python -m pytest -q` 使用隔离数据库和模拟响应。
+
+## 数据服务
+
+启动后端前按需导出以下环境变量。默认单进程本地运行，无需密钥即可上传，关闭联网后仅解析本地 PDF。未实现用户鉴权，服务仅供本地使用。
+
+- `DATABASE_URL` 可设为 `mysql+pymysql://USER:PASSWORD@127.0.0.1:3306/paperthread?charset=utf8mb4`。使用已有数据库，自动创建 pt_records 表，按 kind 和 id 保存任务、解析块、书目、引用语境、来源等级、卡片、报告、图谱和缓存。未配置时使用 paperthread.sqlite。原样本表和 public/papers.json 不会被修改。
+- `NEO4J_URI`、`NEO4J_USER`、`NEO4J_PASSWORD` 启用 NetworkX 到 Neo4j 的同步。PTNode 按 job 和 id 隔离，layer 区分三层。引用、撰写、主题、合作、共现关系按任务合并，合作及共现用固定方向只存一次。同步失败仍可读取本次图谱。
+- `S2_KEY` 和 `OPENALEX_KEY` 可配置检索凭据。联网时向 arXiv、Semantic Scholar、OpenAlex 和 Crossref 发送检索词或标识符。手动附加链接只保存，不请求。仅下载允许列表中的 HTTPS 开放 PDF，不追踪跳转。付费或受限来源请手动上传有权使用的文件。
+- 默认用原句摘录和相邻引用定位贡献。配置 `LLM_URL`（完整 Chat Completions 地址）、`LLM_MODEL` 和 `LLM_KEY` 后，联网分析会把最多 5 条目标摘录和 8 张参考卡片（含引用上下文）交给模型比较，不发送整篇或其他文献。模型失败保留原句。
+
+## API 与统计范围
+
+1. `POST /api/jobs` 使用 multipart，传 file（文字 PDF，≤25 MB、≤300 页）或 query，另可传 links（空白分隔）、online（默认 true）和 k（1–8，默认 6）。返回 202 和 id。例如 `curl -F query=1706.03762 http://127.0.0.1:8196/api/jobs`。
+2. `GET /api/jobs/{id}` 返回 queued、running、done、partial 或 failed 和 message。单工作进程异步队列最多等待 8 个任务，重启后中断任务标记失败。分域限速，网络故障、429 及部分 5xx 重试一次，成功响应缓存一天。
+3. done 或 partial 后读取 `GET /api/jobs/{id}/report`（含 markdown 和 errors）、`/api/jobs/{id}/parsed`（解析结果）及 `/api/jobs/{id}/graph`（kgstrata 数据）。全文可核对表示已解析并提供页码，摘要推断和低置信度书目单独标记。未找到直接证据的字段留空。
+4. 以连续、从 1 起的 PDF 编号书目为统计范围，外部未匹配候选保留在 parsed.root.unmatched_candidates。其余情况合并各来源，按稳定 ID 或规范标题、年份、首作者对齐。双栏、扫描件、无编号文献或版本年份差异会影响抽取，请核对原始书目。缺少关键词时使用标题词。按来源被引数、词项与潜在语义相似度、正文引用频次和章节位置排序，仅为重点参考尝试获取全文。图中被引数只统计当前任务内部关系。
+
+## 三层知识图谱
+
+Vue 3、[kgstrata](https://github.com/iiwish/kgstrata) 和 Three.js 共用同一画布。样本入口读取 public/papers.json，无需启动数据库。数据来自本地 PaperThread 的 OpenAlex 样本，保留论文和作者 ID。更新快照时，可对已启动的同结构数据库执行 `python3 scripts/export.py -u 用户名 -p`，其他 MySQL 客户端连接选项可一并传入。
 
 - 输入标题、OpenAlex 论文 ID、关键词或作者，选择搜索结果更换中心。点击图中节点查看详情，选中论文可继续以它为中心探索。
 - 上层展示关键词共现，中层展示论文引用，下层展示作者合作。跨层表示主题和署名。右侧“引用 →”表示当前论文引用该行论文，“被引 ←”表示该行论文引用当前论文。
-- 统计覆盖样本内全部 9,600 篇论文及 144,643 条引用。画布最多展示 9 篇，优先取 3 篇参考文献，再取施引论文和剩余参考文献，各组按样本内被引数排序。关键词和作者优先覆盖各篇论文，再按共用篇数补足至 12 和 16 个，点击详情可补显节点。共现与合作仅统计画布内论文。
+- 演示库统计覆盖样本内全部 9,600 篇论文及 144,643 条引用。画布最多展示 9 篇，优先取 3 篇参考文献，再取施引论文和剩余参考文献，各组按样本内被引数排序。关键词和作者优先覆盖各篇论文，再按共用篇数补足至 12 和 16 个，点击详情可补显节点。共现与合作仅统计画布内论文。
 
 ## 项目目标
 
@@ -24,7 +94,7 @@ npm run dev -- --port 5186
 - 建立文献引用关系，并探索关键词共现、作者合作等知识脉络。
 - 通过可视化图谱辅助用户了解研究主题及其关联。
 
-## 计划功能
+## 需求范围
 
 - **论文上传与解析**：上传 PDF，提取全文和结构化信息。
 - **智能阅读辅助**：生成长文摘要，整理核心贡献、研究方法与实验结论。
@@ -41,10 +111,11 @@ npm run dev -- --port 5186
 | 部分 | 需求约束 / 计划选型 |
 | --- | --- |
 | 前端 | Vue 3，三层图谱使用 kgstrata 和 Three.js |
-| 后端 | Python；Flask 或 FastAPI |
+| 后端 | Python + FastAPI |
 | PDF 解析 | PyMuPDF |
-| 关系型数据 | MySQL |
-| 图数据 | Neo4j |
+| 桌面端 | Electron |
+| 关系型数据 | SQLite，按需配置 MySQL |
+| 图数据 | NetworkX，按需同步 Neo4j |
 | 大模型 | Qwen、ChatGLM 等可用 API 服务 |
 | 文献元数据 | arXiv、Semantic Scholar、OpenAlex 等公开数据源 |
 
@@ -58,7 +129,7 @@ npm run dev -- --port 5186
 
 ## 数据与使用原则
 
-- 文献元数据计划来自 arXiv、Semantic Scholar、OpenAlex 等公开来源。
+- 文献元数据来自 arXiv、Semantic Scholar、OpenAlex 等公开来源。
 - 请确保上传和处理的论文文件具有合法使用权限。
 - 大模型处理可能会将文本发送至配置的 API 服务；接入前应说明数据处理方式，并妥善管理 API 密钥与调用成本。
 

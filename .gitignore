@@ -1,3 +1,14 @@
 node_modules/
 dist/
 .DS_Store
+
+.venv/
+__pycache__/
+.pytest_cache/
+*.sqlite*
+.env
+.pdf-cache/
+.ruff_cache/
+.playwright-cli/
+build/
+release/

@@ -46,7 +46,12 @@ export function buildGraph({ papers, names }, center, extra) {
   const nodes = [],
     relations = []
   function add(id, layer, label) {
-    nodes.push({ id, layer, label, groups: { kind: layer } })
+    const node = { id, layer, label, groups: { kind: layer } }
+    if (papers[id]?.source_tier) {
+      node.source_tier = papers[id].source_tier
+      node.evidence_level = papers[id].evidence_level
+    }
+    nodes.push(node)
   }
   for (const id of ids) {
     const title = papers[id].title

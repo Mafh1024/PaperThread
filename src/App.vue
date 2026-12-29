@@ -26,13 +26,15 @@ import {
 } from '@lucide/vue'
 import { buildGraph, indexPapers, layers } from './graph'
 
+const props = defineProps({ dataset: Object })
+defineEmits(['back'])
 const panel = ref(),
   host = ref(),
   data = shallowRef(),
   graph = shallowRef(),
   query = ref(''),
   error = ref('')
-const center = ref('W2963341956'),
+const center = ref(props.dataset?.center || 'W2963341956'),
   selected = ref(''),
   rotating = ref(false)
 let viewer,
@@ -136,7 +138,8 @@ function relation(id) {
 }
 onMounted(async () => {
   try {
-    const sample = await (await fetch('./papers.json')).json()
+    const sample =
+      props.dataset || (await (await fetch('./papers.json')).json())
     ids = indexPapers(sample)
     data.value = sample
     viewer = new Strata(host.value, {
@@ -170,7 +173,9 @@ onUnmounted(() => {
 <template>
   <header>
     <div class="brand"><Layers color="#75aeff" />PaperThread</div>
-    <span class="page">{{ t('知识图谱', 'Knowledge graph') }}</span>
+    <button class="back" @click="$emit('back')">
+      ← {{ t('阅读', 'Read') }}
+    </button>
     <div class="search">
       <Search :size="17" /><input
         v-model="query"
@@ -190,8 +195,10 @@ onUnmounted(() => {
       </div>
     </div>
     <small v-if="graph"
-      ><Database :size="15" />OpenAlex · {{ ids.length.toLocaleString()
-      }}{{ t(' 篇', ' papers') }}</small
+      ><Database :size="15" />{{
+        dataset ? t('本次分析', 'Analysis') : 'OpenAlex'
+      }}
+      · {{ ids.length.toLocaleString() }}{{ t(' 篇', ' papers') }}</small
     >
     <button
       class="theme"
@@ -272,7 +279,11 @@ onUnmounted(() => {
         <h2>{{ paper.title }}</h2>
         <small
           >{{ paper.year || t('年份缺失', 'Year unknown') }} ·
-          <a :href="'https://openalex.org/' + current" target="_blank"
+          {{ paper.evidence_level }}
+          <a
+            v-if="!dataset || /^W\d+$/.test(current)"
+            :href="'https://openalex.org/' + current"
+            target="_blank"
             >OpenAlex <ExternalLink :size="13" /></a
         ></small>
         <button class="change" v-if="current !== center" @click="open(current)">
