@@ -32,3 +32,8 @@ jobs:
             Get-Process electron | Where-Object MainWindowTitle -Like 'PaperThread*' | ForEach-Object { taskkill /PID $_.Id /T /F }
           }
       - run: npm run desktop:pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaperThread-Windows
+          path: release/*.exe
+          if-no-files-found: error

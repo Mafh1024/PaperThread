@@ -6,7 +6,7 @@
 
 ## 桌面版快速开始（Mac / Windows）
 
-两人使用同一个 master 分支。先安装 Git、Node.js 24 或 26 和 uv。在终端或 Windows 命令提示符（cmd）执行以下命令。已经有仓库的同学直接在仓库内执行最后两行。
+两人使用同一个 main 分支。先安装 Git、Node.js 24 或 26 和 uv。在终端或 Windows 命令提示符（cmd）执行以下命令。已经有仓库的同学直接在仓库内执行最后两行。
 
 ```sh
 git clone https://github.com/Mafh1024/PaperThread.git
@@ -24,17 +24,9 @@ npm run desktop:setup
 
 ## 两人协作
 
-先读 [AGENTS.md](AGENTS.md) 和 [写作.md](写作.md)。已有旧 main 的队友先检查 `git status`，保存本地工作后在原 main 上执行以下一次性迁移（本地尚无 master 时）。
+先读 [AGENTS.md](AGENTS.md) 和 [协作.md](协作.md)。如果本地仍在旧 master 分支且没有本地 main，先保存本地改动，再执行 `git fetch origin`、`git branch -m master main` 和 `git branch -u origin/main main`。
 
-```sh
-git fetch origin
-git branch -m main master
-git branch -u origin/master master
-git remote set-head origin master
-git pull --ff-only
-```
-
-日常开始前在干净的 master 上执行 `git pull --ff-only origin master`。每次修改都在写作.md 追加记录，与对应文件一起提交。推送前先 `git pull --rebase origin master`，如有冲突保留双方内容并复测，最后 `git push origin master`。无需另建分支。
+日常开始前在干净的 main 上执行 `git pull --ff-only origin main`。每次修改都在协作.md 追加记录，与对应文件一起提交。推送前先 `git pull --rebase origin main`，如有冲突保留双方内容并复测，最后 `git push origin main`。无需另建分支。
 
 源码按职责组织。src 是界面，backend 是 Python 服务，desktop 是双端启动与打包，public 存样本，scripts 存数据脚本，tests 存测试。生成目录不提交。
 

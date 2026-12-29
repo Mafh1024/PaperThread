@@ -23,7 +23,7 @@
 
 核对日期为 2026-12-29。
 
-- **工作区**。此目录就是源码仓库，GitHub 仓库 Mafh1024/PaperThread 的默认分支已由 main 改名为 master。仓库内 AGENTS.md 与写作.md 供双方及 AI 使用。
+- **工作区**。此目录就是源码仓库，GitHub 仓库 Mafh1024/PaperThread 的默认分支为 main。仓库内 AGENTS.md 与协作.md 供双方及 AI 使用。
 - **桌面版**。Mac 与 Windows 共用 Electron、Vue 3 和 FastAPI。首次 npm ci 后运行 npm run desktop:setup 创建桌面 PaperThread，双击或 npm run desktop:dev 启动源码版。npm run desktop:pack 在当前系统打包，输出 release。Mac 已实测桌面启动、Vue 热更新、Python 重载后接口、退出清理、样本检索和独立应用。Windows GitHub Actions 运行 52483093217 已通过快捷方式启动、窗口识别、API 和 EXE 构建，运行时为界面改版前版本。可在 Actions 手动运行 Windows desktop。
 - **界面**。保持浅色桌面阅读器风格。默认显示 OpenAlex 样本，左侧导航，中间列表，右侧显示题录、关键词和样本内关系。星标按当前浏览器来源保存，不跨端同步。Mac 开发版和独立版均实测 RoBERTa 筛选与定位、星标增删、离线导入 Attention Is All You Need 及 375px 布局。
 - **已实现**。Vue 3 + kgstrata + Three.js 三层图谱，上层关键词、中层论文、下层作者。独立样本入口读取 `public/papers.json`，来自本机 PaperThread MySQL 副本的 OpenAlex 样本，共 9,600 篇、144,643 条样本内引用。按需用 `scripts/export.py` 更新，详见 README。
@@ -34,9 +34,9 @@
 
 ## 两人协作与 Git 规则
 
-- 唯一日常开发、合并和推送目标是 master。除非用户明确要求尝试其他分支，禁止新建分支、切到其他分支修改、合并到其他分支或推送其他分支。不得强推或覆盖队友改动。
-- 每个 Agent 开始前先读本文件、README.md、写作.md，检查当前分支和 git status。工作区干净时先同步 origin/master。保留未提交改动，冲突时逐项合并，复测后再推送。
-- 每次修改仓库必须同步更新根目录写作.md，文档、配置、脚本也适用。每次推送都要包含本次记录，按北京时间、负责人及 AI、文件路径、具体变化、作用和验证结果记录。提交前核对暂存文件和记录一致。纯问答或只读检查跳过。
+- 唯一日常开发、合并和推送目标是 main。除非用户明确要求尝试其他分支，禁止新建分支、切到其他分支修改、合并到其他分支或推送其他分支。不得强推或覆盖队友改动。
+- 每个 Agent 开始前先读本文件、README.md、协作.md，检查当前分支和 git status。工作区干净时先同步 origin/main。保留未提交改动，冲突时逐项合并，复测后再推送。
+- 每次修改仓库必须同步更新根目录协作.md，文档、配置、脚本也适用。每次推送都要包含本次记录，按北京时间、负责人及 AI、文件路径、具体变化、作用和验证结果记录。提交前核对暂存文件和记录一致。纯问答或只读检查跳过。
 - Mac 与 Windows 共用 src、backend 和 desktop。只在启动、路径和打包处区分系统。不要提交个人快捷方式、虚拟环境、数据库、密钥和构建产物。
 
 ## 开发与验收
