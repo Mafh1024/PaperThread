@@ -93,9 +93,9 @@ def level(p):
 def reference(raw, n):
     raw = " ".join(re.sub(r"(?<=\w)-\s*\n(?=[a-z])", "", raw).split())
     years = re.findall(r"(?<![\d:–-])(?:19|20)\d{2}(?![\d–-])", raw)
-    author = re.split(r",| and |\.\s+(?=[A-Z])", raw)[0]
-    authors = [author] if len(author.split()) in (2, 3, 4) else []
-    parts = re.split(r"\.\s+(?=[A-Z\u4e00-\u9fff])", raw)
+    author = re.split(r",| and |(?<!\b[A-Z])\.\s+(?=[A-Z])", raw)[0]
+    authors = [author] if len(author.split()) in (2, 3, 4) or (not n and author) else []
+    parts = re.split(r"\.\s+(?=[A-Z\u4e00-\u9fff])", raw if not n else re.sub(r"\b([A-Z])\. (?=[A-Z])", r"\1 ", raw))
     quoted = re.search('[“"](.+?)[”"]', raw)
     title = (
         quoted[1]
@@ -110,7 +110,7 @@ def reference(raw, n):
         raw=raw,
         year=int(years[-1]) if years else None,
         authors=authors,
-        numbers=[n],
+        numbers=[n] if n else [],
         sources=["bibliography"],
         **identifiers(raw),
     )
@@ -151,6 +151,33 @@ def contexts(p, ref):
     return hits
 
 
+def bibliography_start(text):
+    heading = re.search(
+        r"(?im)^\s*(?:\d+\.?\s*)?(?:references|bibliography|参\s*考\s*文\s*献)\s*[:：]?\s*$",
+        text,
+    )
+    if heading:
+        return heading.start(), heading.end()
+
+    # 借鉴队友的顺序扫描。无标题时要求至少五个连续行首编号，排除正文短引文。
+    run = []
+    for match in re.finditer(r"(?m)^[ \t]*\[(\d+)\]", text):
+        if int(match[1]) != len(run) + 1:
+            run = []
+        if int(match[1]) == len(run) + 1:
+            run.append(match.start())
+            if len(run) == 5 and all(
+                len(row.strip()) >= 15 and re.search(r"(?:19|20)\d\d", row)
+                for row in (text[a:b] for a, b in zip(run, run[1:]))
+            ):
+                return run[0], run[0]
+    return len(text), len(text)
+
+
+def join_chinese(text):
+    return re.sub(r"(?<=[\u4e00-\u9fff，。；]) +(?=[\u4e00-\u9fff])", "", " ".join(text.split()))
+
+
 class LocalFallback:
     @staticmethod
     def parse(data):
@@ -171,34 +198,46 @@ class LocalFallback:
         text = "\n".join(pages)
         if not text.strip():
             raise ValueError("没有可提取的文字，请上传文字版 PDF")
-        heading = re.search(
-            r"(?im)^\s*(?:\d+\.?\s*)?(?:references|bibliography|参考文献)\s*$", text
-        )
-        bib = (
-            re.split(
-                r"(?im)^\s*(?:appendix|附录|acknowledgements)\b", text[heading.end() :]
-            )[0]
-            if heading
-            else ""
-        )
-        pieces = re.split(r"(?m)^\s*(?:\[(\d+)\]|(\d+)\.)\s+", bib)
+        body_end, start = bibliography_start(text)
+        bib = re.split(
+            r"(?m)^[ \t]*(?i:appendix|附录|acknowledgements|end matter)\b"
+            r"|(?:^[0-9]+\s*\n\s*\n(?:A\. )?[A-Z][a-z]+ [A-Z][a-z]+)",
+            text[start:],
+        )[0]
+        bib = re.sub(r"(?m)^\d{1,3}\s*$|^Published as a conference paper at [^\n]+$", "", bib)
+        # 部分中文期刊在书目后附英文题名、摘要和关键词。
+        if re.search(r"(?im)^Abstract\s*[:：]", bib) and "关键词" in text:
+            last = max((m.start() for m in re.finditer(r"(?m)^\[\d+\]", bib)), default=-1)
+            if last >= 0:
+                bib = bib[:last] + re.split(
+                    r"(?m)^[A-Z][a-z]+ (?:[a-z]+ )*[A-Z][a-z]+ ", bib[last:]
+                )[0]
+        # 中文编号后可以直接接作者，裸数字编号要求空白，避免将年份当作编号。
+        pieces = re.split(r"(?m)^[ \t]*(?:\[(\d+)\]\s*|(\d{1,3})\.\s+)", bib)
         refs = [
             reference(pieces[i + 2], int(pieces[i] or pieces[i + 1]))
             for i in range(1, len(pieces), 3)
             if pieces[i + 2].strip()
         ]
         if not refs and bib.strip():
-            rows = re.split(r"\n(?=[A-Z][\w-]+,? [^\n]{0,100}(?:19|20)\d\d)", bib)
-            refs = [reference(r, None) for r in rows if r.strip()]
-            for r in refs:
-                r["numbers"] = []
+            # 无编号书目常在条目末尾另起一行写年份，续行也可能以作者名开头。
+            rows = re.split(r"\n+(?=[A-Z][\w-]+, [A-Z])", bib.strip())
+            entries = []
+            for row in rows:
+                if entries and not re.search(r"(?:19|20)\d{2}[a-z]?\.", entries[-1]):
+                    entries[-1] += "\n" + row
+                else:
+                    entries.append(row)
+            if len(entries) == 1:
+                entries = re.split(r"\n(?=[A-Z][\w-]+,? [^\n]{0,100}(?:19|20)\d\d)", bib)
+            refs = [reference(r, None) for r in entries if r.strip()]
         chunks = []
         section = "正文"
         for i, page in enumerate(pages, 1):
-            end = re.search(
-                r"(?im)^\s*(?:\d+\.?\s*)?(?:references|bibliography|参考文献)\s*$", page
-            )
-            body = page[: end.start()] if end else page
+            if body_end <= 0:
+                break
+            body = page[:body_end]
+            body_end -= len(page) + 1
             for j, s in enumerate(
                 re.split(
                     r"(?im)^\s*(?:\d+(?:\.\d+)*\.?\s*)?(abstract|摘要|introduction|引言|related work|method\w*|方法|experiments?|实验|results|conclusions?|结论|limitations)\s*$",
@@ -219,8 +258,6 @@ class LocalFallback:
                         end_at = split + 1 if split >= 450 else 1100
                     chunks.append(dict(page=i, section=section, text=s[:end_at]))
                     s = s[end_at:].lstrip()
-            if end:
-                break
         if not chunks:
             raise ValueError("缺少论文正文")
         first = next(x.strip() for x in text.splitlines() if x.strip())
@@ -236,9 +273,29 @@ class LocalFallback:
             r"(?ims)^\s*(?:摘\s*要|abstract)\s*[:：—-]\s*(.+?)(?=\n\s*(?:关键词|keywords|1[ .]|introduction)|\Z)",
             pages[0],
         )
+        title = meta.get("title") or largest or first
+        abstract = " ".join(inline[1].split()) if inline else ""
+        # 知网网络首发页的最大字号通常是刊名，论文题名和作者在下方字段中。
+        if "网络首发" in pages[0]:
+            cover = re.search(
+                r"题\s*目\s*[:：](.*?)作\s*者\s*[:：](.*?)(?:DOI|收稿日期|网络首发日期|引用格式)",
+                pages[0], re.S,
+            )
+            if cover:
+                title = join_chinese(cover[1])
+                authors = re.split(r"[,，、;；]\s*", join_chinese(cover[2]))
+        for page in pages[:6]:
+            cn = re.search(
+                r"(?:\[\s*摘\s*要\s*\]|摘\s*要\s*[:：])(.+?)"
+                r"(?=\[?关\s*键\s*词|中图分类号|文献标[志识]码|Abstract\s*[:：])",
+                page, re.S,
+            )
+            if cn:
+                abstract = join_chinese(cn[1])
+                break
         return dict(
-            abstract=" ".join(inline[1].split()) if inline else "",
-            title=meta.get("title") or largest or first,
+            abstract=abstract,
+            title=title,
             authors=authors,
             keywords=re.split("[,;，；]", kw[1]) if kw else [],
             chunks=chunks,

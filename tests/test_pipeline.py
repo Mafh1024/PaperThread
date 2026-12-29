@@ -281,3 +281,60 @@ def test_partial_search():
     result = asyncio.run(search(Fake(), "深度学习"))
     assert len(result["items"]) == 1 and len(result["errors"]) == 2
     assert result["items"][0]["sources"] == ["OpenAlex", "Semantic Scholar"]
+
+
+def test_bibliography_boundaries():
+    def parse(text):
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((40, 50), "Study\n" + text)
+            return LocalFallback.parse(doc.tobytes())
+
+    rows = parse("References\nAmari, Alex. Natural gradient learning.\n1998.\n"
+                 "Deng, Li,\nZhang, Wei. Another learning method. 2013.")
+    assert [p["year"] for p in rows["refs"]] == [1998, 2013]
+    assert all(not p["numbers"] for p in rows["refs"])
+    refs = "\n".join(f"[{i}]Author. Long example title. 2001." for i in range(1, 6))
+    rows = parse("Some text [2].\n" + refs + "\nEND MATTER\n[2] Other text.")
+    assert len(rows["refs"]) == 5
+    assert "END MATTER" not in rows["refs"][-1]["raw"]
+    assert "Author" not in rows["chunks"][0]["text"]
+
+
+def test_preview_while_waiting_and_after_failure(monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    async def slow_source(*args):
+        await asyncio.to_thread(release.wait, 5)
+        raise ValueError("模拟外部服务失败")
+
+    monkeypatch.setattr(api, "analyze", slow_source)
+    store.save("candidate", store.key("W123"), dict(title="Cached title", sources=["OpenAlex"]))
+    with TestClient(api.app) as client:
+        first = client.post("/api/jobs", data={"query": "W123"}).json()["id"]
+        second = client.post("/api/jobs", files={"file": ("demo.pdf", pdf())}).json()["id"]
+        assert client.get("/api/paper/" + first).json()["title"] == "Cached title"
+        assert client.get("/api/jobs/" + second).json()["status"] == "queued"
+        assert len(client.get("/api/paper/" + second).json()["refs"]) == 2
+        assert client.get("/api/jobs/" + second + "/graph").status_code == 409
+        release.set()
+        for _ in range(100):
+            if client.get("/api/jobs/" + second).json()["status"] == "failed":
+                break
+            time.sleep(0.02)
+        assert client.get("/api/jobs/" + second).json()["status"] == "failed"
+        assert len(client.get("/api/paper/" + second).json()["refs"]) == 2
+        assert len(client.get("/api/reading").json()) == 2
+
+
+def test_crossref_grant_without_title():
+    async def run():
+        def handler(request):
+            return httpx.Response(200, json={"message": {"items": [{"type": "grant"}]}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(ValueError, match="Crossref 未返回有标题的书目"):
+                await CrossRefClient().lookup(Fetch(client), {"title": "Fast dropout training"})
+
+    asyncio.run(run())

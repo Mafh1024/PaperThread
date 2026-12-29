@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -8,7 +9,8 @@ from pydantic import HttpUrl, TypeAdapter
 
 from .analysis import analyze
 from .sources import Fetch, reason
-from .store import db, read, records, save, schema, select
+from .papers import LocalFallback
+from .store import key, db, read, records, save, schema, select
 
 
 @asynccontextmanager
@@ -72,11 +74,20 @@ async def submit(
         urls = [str(TypeAdapter(HttpUrl).validate_python(x)) for x in links.split()]
     except ValueError:
         raise HTTPException(422, "请输入有效的 HTTP 或 HTTPS 链接")
+    query = query.strip()
+    try:
+        root = LocalFallback.parse(data) if data else read("candidate", key(query), 86400)
+    except Exception as e:
+        raise HTTPException(422, reason(e)) from e
     if app.state.queue.full():
         raise HTTPException(503, "队列已满")
     id = uuid4().hex
+    if root:
+        refs = root.pop("refs", [])
+        save("parsed", id, dict(root=root, refs=refs))
+        save("reading", id, root["title"])
     save("job", id, dict(status="queued", message="等待分析"))
-    app.state.queue.put_nowait((id, (query.strip(), data, urls, k, online)))
+    app.state.queue.put_nowait((id, (query, data, urls, k, online)))
     return {"id": id}
 
 
@@ -106,9 +117,23 @@ async def lookup(q: str, topic: bool = False):
     return await search(app.state.fetch, q, topic)
 
 
+@app.get("/api/reading")
+def reading():
+    with db.connect() as con:
+        rows = con.execute(
+            select(records.c.id, records.c.payload)
+            .where(records.c.kind == "reading")
+            .order_by(records.c.updated.desc())
+        )
+        return [dict(id=id, title=json.loads(title)) for id, title in rows]
+
+
 @app.get("/api/paper/{id}")
 def paper(id: str):
-    parsed = result(id, "parsed")
+    parsed = read("parsed", id)
+    if not parsed:
+        status(id)
+        raise HTTPException(409, "正在读取题录")
     p = parsed["root"]
 
     def summary(x):

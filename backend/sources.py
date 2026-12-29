@@ -34,7 +34,7 @@ class Fetch:
 
     async def get(self, url, params=None, headers=None, pdf=False):
         host = urlsplit(url).hostname
-        cache = key([url, params, "parser4"] if pdf else [url, params])
+        cache = key([url, params, "parser5"] if pdf else [url, params])
         async with self.locks.setdefault(host, asyncio.Lock()):
             if (v := read("pdf" if pdf else "response", cache, 86400)) is not None:
                 return v
@@ -231,7 +231,9 @@ class CrossRefClient:
             )
         )["message"]
         if not doi:
-            d = d["items"][0]
+            d = next((item for item in d["items"] if item.get("title")), {})
+        if not d.get("title"):
+            raise ValueError("Crossref 未返回有标题的书目")
         return dict(
             title=d["title"][0],
             year=d["issued"]["date-parts"][0][0],

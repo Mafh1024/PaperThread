@@ -208,12 +208,15 @@ async def reduce_model(r):
 
 async def analyze(job, query, data, links, k, online, progress, f):
     errors = []
-    root = (
-        LocalFallback.parse(data) if data else dict(title=query, **identifiers(query))
-    )
+    preview = read("parsed", job)
+    if preview:
+        root = preview["root"]
+        root["refs"] = preview["refs"]
+    else:
+        root = LocalFallback.parse(data) if data else dict(title=query, **identifiers(query))
     if data and query:
         root.update(identifiers(query) or {"title": query})
-    if not data and (candidate := read("candidate", key(query), 86400)):
+    if not preview and not data and (candidate := read("candidate", key(query), 86400)):
         root = candidate
     merge(root, {"urls": links})
     refs = root.pop("refs", [])
@@ -254,6 +257,9 @@ async def analyze(job, query, data, links, k, online, progress, f):
             if by_id and (not data or identifiers(query)):
                 p["title"] = row["title"]
         merge(p, row)
+        if p is root:
+            save("parsed", job, dict(root=root, refs=refs))
+            save("reading", job, root["title"])
 
     if online:
         progress("正在匹配目标论文")
@@ -318,9 +324,16 @@ async def analyze(job, query, data, links, k, online, progress, f):
     # Retain unmatched API edges separately rather than counting other editions twice.
     numbered = [r for r in refs if r.get("numbers")]
     numbers = sorted(n for r in numbered for n in r["numbers"])
+    local = [r for r in refs if r.get("raw")]
     if numbers and numbers == list(range(1, len(numbers) + 1)):
-        root["unmatched_candidates"] = [r for r in refs if not r.get("numbers")]
-        refs = numbered
+        local = numbered
+    elif numbers or len(local) < 5 or not all(r.get("year") for r in local):
+        local = []
+    # 可信的无编号书目也以原文为准，避免外部版本把同一篇排进重点两次。
+    if local:
+        root["unmatched_candidates"] = [r for r in refs if r not in local]
+        refs = local
+    save("parsed", job, dict(root=root, refs=refs))
     if online:
         todo = [
             r for r in refs if r.get("raw") and not (r.get("s2") or r.get("openalex"))
@@ -334,7 +347,18 @@ async def analyze(job, query, data, links, k, online, progress, f):
         errors.append("未识别到参考文献，仅显示目标论文")
     for p, similarity in zip(refs, latent_similarity([root, *refs])[1:]):
         p["score"] = score(root, p, similarity)
-    refs.sort(key=lambda p: -p["score"])
+    # 原文依赖和对比证据优先，同级再看引用次数与相似度。
+    def priority(p):
+        hits = p["contexts"]
+        explicit = any(
+            re.search(r"based on|build on|following|compare[ds]? (?:to|with)|baseline|采用|基于|对比", h["text"], re.I)
+            for h in hits
+        )
+        method = any(re.match("method|experiment|result|方法|实验", h["section"]) for h in hits)
+        return explicit, method, len(hits), p["score"]
+
+    refs.sort(key=priority, reverse=True)
+    save("parsed", job, dict(root=root, refs=refs))
     top = refs[:k]
     progress(f"正在分析 {len(top)} 篇重点文献，共 {len(refs)} 篇")
 

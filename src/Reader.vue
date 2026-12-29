@@ -2,7 +2,6 @@
 import { ref, shallowRef } from 'vue'
 import {
   LibraryBig,
-  Star,
   Search,
   Plus,
   ArrowLeft,
@@ -18,10 +17,19 @@ import Library from './Library.vue'
 import Results from './Results.vue'
 import Graph from './App.vue'
 
-const shelf = ref(location.search ? '联网检索' : '样本文献')
-function navigate(name) {
+const shelf = ref(location.search ? '文献搜索' : '样本文献')
+const recent = ref([])
+const ready = ref(false)
+async function navigate(name) {
   clearReport()
   shelf.value = name
+  if (name === '我的阅读') {
+    try {
+      recent.value = await (await fetch('/api/reading')).json()
+    } catch {
+      error.value = '阅读记录加载失败'
+    }
+  }
   window.scrollTo(0, 0)
 }
 function readSample(id) {
@@ -137,6 +145,9 @@ function back() {
   light()
 }
 function clearReport() {
+  job.value = ''
+  ready.value = false
+  busy.value = false
   history.replaceState(null, '', location.pathname)
   if (localPdf.value) URL.revokeObjectURL(localPdf.value)
   localPdf.value = ''
@@ -144,30 +155,52 @@ function clearReport() {
   results.value = paper.value = null
   query.value = links.value = error.value = ''
 }
-async function loadJob() {
+async function loadJob(id) {
+  job.value = id
+  history.replaceState(null, '', '?job=' + id)
   busy.value = true
+  ready.value = false
+  paper.value = null
+  error.value = ''
   try {
-    while (true) {
-      const state = await api('/' + job.value)
+    let previous
+    while (job.value === id) {
+      const state = await api('/' + id)
+      if (job.value !== id) return
       message.value = state.message
+      const finished = ['done', 'partial'].includes(state.status)
+      if (!paper.value || finished || previous !== state.message) {
+        const response = await fetch('/api/paper/' + id)
+        if (response.ok) {
+          const data = await response.json()
+          if (job.value !== id) return
+          if (!paper.value) window.scrollTo(0, 0)
+          paper.value = data
+          busy.value = false
+        } else if (response.status !== 409 || finished) throw Error('题录读取失败')
+        previous = state.message
+      }
+      if (job.value !== id) return
       if (state.status === 'failed') throw Error(state.message)
-      if (['done', 'partial'].includes(state.status)) break
+      if (finished) {
+        ready.value = true
+        message.value = state.status === 'partial' ? '部分资料未获取，已保留可用结果' : ''
+        return
+      }
       await new Promise((resolve) => setTimeout(resolve, 800))
     }
-    const response = await fetch('/api/paper/' + job.value)
-    if (!response.ok) throw Error('题录读取失败，请重新检索')
-    paper.value = await response.json()
-    window.scrollTo(0, 0)
   } catch (e) {
-    error.value = e.message
+    if (job.value === id) {
+      error.value = e.message
+      message.value = ''
+    }
   } finally {
-    busy.value = false
+    if (job.value === id) busy.value = false
   }
 }
 const savedJob = new URLSearchParams(location.search).get('job')
 if (/^[a-f0-9]{32}$/.test(savedJob)) {
-  job.value = savedJob
-  loadJob()
+  loadJob(savedJob)
 } else {
   const params = new URLSearchParams(location.search)
   if (params.get('paper')) {
@@ -179,7 +212,7 @@ function upload(event) {
   const file = event.target.files[0]
   event.target.value = ''
   if (file) {
-    navigate('联网检索')
+    navigate('文献搜索')
     localPdf.value = URL.createObjectURL(file)
     submit(file)
   }
@@ -204,11 +237,9 @@ async function submit(file) {
     ).id
     message.value = '正在读取论文'
     percent.value = null
-    history.replaceState(null, '', '?job=' + job.value)
-    await loadJob()
+    loadJob(job.value)
   } catch (e) {
     error.value = e.message
-  } finally {
     busy.value = false
   }
 }
@@ -242,40 +273,24 @@ async function openGraph(sample = false) {
       </div>
       <button
         class="import"
-        aria-label="导入 PDF"
-        title="导入 PDF"
+        aria-label="上传 PDF"
+        title="上传 PDF"
         @click="picker.click()"
       >
-        <Plus /><span>导入 PDF</span>
+        <Plus /><span>上传 PDF</span>
       </button>
-      <div class="group">文献库</div>
       <button
-        v-for="(icon, name) in { 样本文献: LibraryBig, 星标文献: Star }"
-        :key="name"
-        :title="name"
-        :class="{ chosen: shelf === name && !paper && !results }"
-        @click="navigate(name)"
+        title="文献搜索"
+        :class="{ chosen: shelf === '文献搜索' && !paper }"
+        @click="navigate('文献搜索')"
       >
-        <component :is="icon" /><span>{{ name }}</span>
+        <Search /><span>文献搜索</span>
       </button>
-      <div class="group">研究工具</div>
-      <button
-        title="联网检索"
-        :class="{ chosen: shelf === '联网检索' && !paper }"
-        @click="navigate('联网检索')"
-      >
-        <Search /><span>联网检索</span>
-      </button>
-      <button title="知识图谱" @click="openGraph(!paper)">
+      <button title="知识图谱" :disabled="!!paper && !ready" @click="openGraph(!paper)">
         <Network /><span>知识图谱</span>
       </button>
-      <div class="spacer"></div>
-      <button
-        title="更多选项"
-        aria-label="更多选项"
-        @click="settings.showModal()"
-      >
-        <SlidersHorizontal /><span>检索设置</span>
+      <button title="我的阅读" :class="{ chosen: shelf !== '文献搜索' && !paper }" @click="navigate('我的阅读')">
+        <LibraryBig /><span>我的阅读</span>
       </button>
     </div>
     <input
@@ -297,7 +312,7 @@ async function openGraph(sample = false) {
         />上传后联网补全书目和开放全文</label
       >
       <p>
-        联网检索会发送标题或标识符。若配置了大模型，还会发送贡献摘录与重点卡片。
+        文献搜索会发送标题或标识符。若配置了大模型，还会发送贡献摘录与重点卡片。
       </p>
       <nav>
         <button class="primary" @click="settings.close()">完成</button>
@@ -309,13 +324,15 @@ async function openGraph(sample = false) {
           <ArrowLeft :size="19" />
         </button>
         <strong>{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
-        <button v-if="paper" class="primary" @click="openGraph()">
+        <button v-if="paper" :disabled="!ready" class="primary" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
-        <small v-else-if="shelf !== '联网检索'"
+        <small v-else-if="shelf === '样本文献'"
           ><Database :size="14" /> OpenAlex 样本库</small
         >
+        <button v-if="!paper" title="检索设置" aria-label="检索设置" @click="settings.showModal()"><SlidersHorizontal :size="18" /></button>
       </header>
+      <p v-if="paper && message" class="stage" role="status">{{ message }}</p>
       <div v-if="busy" class="loading" role="status">
         <LoaderCircle :size="30" />{{
           percent !== null ? '上传 PDF　' + percent + '%' : message
@@ -327,7 +344,7 @@ async function openGraph(sample = false) {
         :data="results"
         @search="search"
       />
-      <div v-else-if="!paper && shelf === '联网检索'" class="home">
+      <div v-else-if="!paper && shelf === '文献搜索'" class="home">
         <form @submit.prevent="search(query)">
           <h2>检索学术文献</h2>
           <div class="lookup">
@@ -375,7 +392,14 @@ async function openGraph(sample = false) {
       </div>
       <div v-else-if="!paper">
         <p v-if="error" role="alert">{{ error }}</p>
-        <Library :shelf="shelf" @read="readSample" @graph="showSample" />
+        <nav class="tabs">
+          <button v-for="name in ['我的阅读', '样本文献', '星标文献']" :key="name" :class="{ primary: shelf === name }" @click="navigate(name)">{{ name }}</button>
+        </nav>
+        <div v-if="shelf === '我的阅读'" class="history">
+          <p v-if="!recent.length">上传 PDF 或打开检索结果后，可在这里继续阅读。</p>
+          <button v-for="item in recent" :key="item.id" @click="loadJob(item.id)">{{ item.title }}</button>
+        </div>
+        <Library v-else :shelf="shelf" @read="readSample" @graph="showSample" />
       </div>
       <article v-else>
         <div class="titleblock">
@@ -745,6 +769,10 @@ nav {
   min-height: 100dvh;
   font-family: system-ui, 'PingFang SC', sans-serif;
 }
+.tabs, .stage, .history { margin: 12px 24px; }
+.stage { color: #08776f; font-size: 14px; }
+.history button { display: block; padding: 14px 0; text-align: left; }
+.history button:hover { color: #08776f; }
 .loading {
   position: fixed;
   inset: 0;
