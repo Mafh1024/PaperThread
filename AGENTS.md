@@ -24,12 +24,13 @@
 核对日期为 2026-12-29。
 
 - **工作区**。此目录就是源码仓库，GitHub 仓库 Mafh1024/PaperThread 的默认分支已由 main 改名为 master。仓库内 AGENTS.md 与写作.md 供双方及 AI 使用。
-- **桌面版**。Mac 与 Windows 共用 Electron、Vue 3 和 FastAPI。首次 npm ci 后运行 npm run desktop:setup 创建桌面 PaperThread，双击或 npm run desktop:dev 启动源码版。npm run desktop:pack 在当前系统打包，输出 release。Mac 已实测桌面启动、Vue 热更新、Python 重载后接口、退出清理、样本检索和独立应用。Windows 快捷方式和 NSIS 构建待 Windows 环境验收。
+- **桌面版**。Mac 与 Windows 共用 Electron、Vue 3 和 FastAPI。首次 npm ci 后运行 npm run desktop:setup 创建桌面 PaperThread，双击或 npm run desktop:dev 启动源码版。npm run desktop:pack 在当前系统打包，输出 release。Mac 已实测桌面启动、Vue 热更新、Python 重载后接口、退出清理、样本检索和独立应用。Windows GitHub Actions 运行 52483093217 已通过快捷方式启动、窗口识别、API 和 EXE 构建，运行时为界面改版前版本。可在 Actions 手动运行 Windows desktop。
+- **界面**。保持浅色桌面阅读器风格。默认显示 OpenAlex 样本，左侧导航，中间列表，右侧显示题录、关键词和样本内关系。星标按当前浏览器来源保存，不跨端同步。Mac 开发版和独立版均实测 RoBERTa 筛选与定位、星标增删、离线导入 Attention Is All You Need 及 375px 布局。
 - **已实现**。Vue 3 + kgstrata + Three.js 三层图谱，上层关键词、中层论文、下层作者。独立样本入口读取 `public/papers.json`，来自本机 PaperThread MySQL 副本的 OpenAlex 样本，共 9,600 篇、144,643 条样本内引用。按需用 `scripts/export.py` 更新，详见 README。
 - **已验证**。在 PaperThread 目录执行 `npm ci` 安装依赖后可用 `npm run dev -- --port 5186` 启动。本次通过 `npm run build`，检查了样本关系去重。Edge 验证三层显示、节点详情、切换中心和窄屏布局。左上可单独查看关键词、论文或作者层，右上可重置视角、旋转和全屏。Edge 已验证单层切换、恢复全部、全屏进出及中英文和亮暗主题切换，刷新后保留语言与主题。搜索 RoBERTa: 后确认右侧“引用 → BERT”。
-- **阅读与分析**。亮色首页支持自动识别、单篇和主题检索，上传 PDF 显示传输进度和分析阶段，右上角更多选项提供联网开关、链接和样本图谱。支持标题、DOI、arXiv、Semantic Scholar、OpenAlex ID 和领域问题检索。综合结果按相关性和被引量排序，支持来源、年份和开放 PDF 筛选。单篇页展示题录、原文摘要、可下载的 PDF 和默认 10 条可展开的参考文献，右上角进入 3D 分层知识图谱，FastAPI 异步任务整合 arXiv、Semantic Scholar、OpenAlex、Crossref，PyMuPDF 提取书目和引用语境。默认深析 6 篇，贡献摘录、证据等级、分析卡片和 Markdown 可经后端报告接口获取。论文详情页以参考文献列表收尾。连续编号书目优先，外部未匹配候选单独保留。可用 `?job=任务ID` 恢复论文详情。Edge 实测 Attention Is All You Need 的参考文献从 10 条展开至 40 条再收起，可进入本次三层图谱并返回论文详情。
+- **阅读与分析**。左侧「联网检索」支持自动识别、单篇和主题检索，上传 PDF 显示传输进度和分析阶段，左下「检索设置」提供联网开关和链接，侧栏可打开知识图谱。支持标题、DOI、arXiv、Semantic Scholar、OpenAlex ID 和领域问题检索。综合结果按相关性和被引量排序，支持来源、年份和开放 PDF 筛选。单篇页展示题录、原文摘要、可下载的 PDF 和默认 10 条可展开的参考文献，右上角「知识图谱」进入 3D 分层视图，FastAPI 异步任务整合 arXiv、Semantic Scholar、OpenAlex、Crossref，PyMuPDF 提取书目和引用语境。默认深析 6 篇，贡献摘录、证据等级、分析卡片和 Markdown 可经后端报告接口获取。论文详情页以参考文献列表收尾。连续编号书目优先，外部未匹配候选单独保留。可用 `?job=任务ID` 恢复论文详情。Edge 实测 Attention Is All You Need 的参考文献从 10 条展开至 40 条再收起，可进入本次三层图谱并返回论文详情。
 - **启动和验证**。PaperThread 下首次执行 `uv venv --python 3.13` 和 `uv pip install -r requirements.txt`，运行 `.venv/bin/python -m uvicorn backend.api:app --port 8196` 并启动上述 Vite 服务。默认 SQLite，可配置 MySQL、Neo4j 和模型，见 README。`.venv/bin/python -m pytest -q` 通过 10 项，前端构建通过。Edge 实测 1706.03762 上传、手动链接、报告恢复、40 条引用图谱与样本入口。Edge 复测深度学习检索、排序、375px 上传、10 条展开到 40 条及图谱，开放 PDF 下载与原文件一致。隔离 MySQL 已验证写入和读取，Neo4j 同一任务写入两次与 NetworkX 计数一致，测试实例已停止。
-- **下一步**。先在 Windows 验收桌面端。后续再验证知网机构登录与 PDF 导入，优化多栏、无编号书目及不同版本的匹配。外部 429 和标题不匹配会产生 partial 报告。大模型归纳目前仅验证模拟响应。
+- **下一步**。在队友的 Windows 电脑确认新界面和热更新。后续再验证知网机构登录与 PDF 导入，优化多栏、无编号书目及不同版本的匹配。外部 429 和标题不匹配会产生 partial 报告。大模型归纳目前仅验证模拟响应。
 
 ## 两人协作与 Git 规则
 

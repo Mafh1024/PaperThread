@@ -61,7 +61,7 @@ const related = computed(() =>
 const light = ref(
   localStorage.theme
     ? localStorage.theme === 'light'
-    : matchMedia('(prefers-color-scheme: light)').matches,
+    : true,
 )
 const palette = computed(() => (light.value ? 'light' : 'dark'))
 watchEffect(() => {
@@ -196,7 +196,7 @@ onUnmounted(() => {
     </div>
     <small v-if="graph"
       ><Database :size="15" />{{
-        dataset ? t('本次分析', 'Analysis') : 'OpenAlex'
+        dataset && !dataset.sample ? t('本次分析', 'Analysis') : 'OpenAlex'
       }}
       · {{ ids.length.toLocaleString() }}{{ t(' 篇', ' papers') }}</small
     >

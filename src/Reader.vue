@@ -1,8 +1,12 @@
 <script setup>
 import { ref, shallowRef } from 'vue'
 import {
-  Layers,
-  Upload,
+  LibraryBig,
+  Star,
+  Search,
+  Plus,
+  ArrowLeft,
+  Database,
   SlidersHorizontal,
   ArrowRight,
   Network,
@@ -10,9 +14,24 @@ import {
   LoaderCircle,
   ExternalLink,
 } from '@lucide/vue'
+import Library from './Library.vue'
 import Results from './Results.vue'
 import Graph from './App.vue'
 
+const shelf = ref(location.search ? '联网检索' : '样本文献')
+function navigate(name) {
+  clearReport()
+  shelf.value = name
+  window.scrollTo(0, 0)
+}
+function readSample(id) {
+  query.value = id
+  submit()
+}
+function showSample(data) {
+  dataset.value = data
+  view.value = true
+}
 const view = ref(false),
   dataset = shallowRef(),
   picker = ref(),
@@ -160,7 +179,7 @@ function upload(event) {
   const file = event.target.files[0]
   event.target.value = ''
   if (file) {
-    if (localPdf.value) URL.revokeObjectURL(localPdf.value)
+    navigate('联网检索')
     localPdf.value = URL.createObjectURL(file)
     submit(file)
   }
@@ -206,186 +225,233 @@ async function openGraph(sample = false) {
 
 <template>
   <Graph v-if="view" :dataset="dataset" @back="back" />
-  <div v-else class="reader">
-    <header v-if="paper || results">
-      <button class="brand" @click="clearReport"><Layers />PaperThread</button>
-      <button class="return" @click="clearReport">返回首页</button>
-      <button v-if="paper" class="primary" @click="openGraph()">
-        <Network :size="20" />3D 分层知识图谱
-      </button>
-    </header>
-    <div v-if="busy" class="loading" role="status">
-      <LoaderCircle :size="30" />{{
-        percent !== null ? '上传 PDF　' + percent + '%' : message
-      }}<progress v-if="percent !== null" :value="percent" max="100" />
-    </div>
-    <Results
-      v-if="results && !paper"
-      :key="results.query"
-      :data="results"
-      @search="search"
-    />
-    <div v-else-if="!paper" class="home">
+  <div v-show="!view" class="reader">
+    <div class="rail">
+      <div class="brand">
+        <svg viewBox="0 0 52 52" aria-hidden="true">
+          <path fill="#94ded3" d="M2 13 31 3v34L2 47z" />
+          <path fill="#19a999" d="M10 8 40 3v36L10 44z" />
+          <path fill="#08776f" d="M18 5 49 10v36L18 41z" />
+          <path
+            stroke="white"
+            stroke-width="2.7"
+            stroke-linecap="round"
+            d="m25 16 17 3m-17 5 17 3m-17 5 9 1.6"
+          /></svg
+        ><span>PaperThread</span>
+      </div>
       <button
-        class="options"
-        aria-label="更多选项"
+        class="import"
+        aria-label="导入 PDF"
+        title="导入 PDF"
+        @click="picker.click()"
+      >
+        <Plus /><span>导入 PDF</span>
+      </button>
+      <div class="group">文献库</div>
+      <button
+        v-for="(icon, name) in { 样本文献: LibraryBig, 星标文献: Star }"
+        :key="name"
+        :title="name"
+        :class="{ chosen: shelf === name && !paper && !results }"
+        @click="navigate(name)"
+      >
+        <component :is="icon" /><span>{{ name }}</span>
+      </button>
+      <div class="group">研究工具</div>
+      <button
+        title="联网检索"
+        :class="{ chosen: shelf === '联网检索' && !paper }"
+        @click="navigate('联网检索')"
+      >
+        <Search /><span>联网检索</span>
+      </button>
+      <button title="知识图谱" @click="openGraph(!paper)">
+        <Network /><span>知识图谱</span>
+      </button>
+      <div class="spacer"></div>
+      <button
         title="更多选项"
-        :disabled="busy"
+        aria-label="更多选项"
         @click="settings.showModal()"
       >
-        <SlidersHorizontal :size="20" />
+        <SlidersHorizontal /><span>检索设置</span>
       </button>
-      <dialog ref="settings">
-        <h2>更多选项</h2>
-        <label
-          >论文或代码链接<input
-            v-model="links"
-            placeholder="多个链接用空格分隔"
-        /></label>
-        <label class="check"
-          ><input
-            type="checkbox"
-            v-model="online"
-          />上传后联网补全书目和开放全文</label
-        >
-        <p>
-          联网检索会发送标题或标识符。若配置了大模型，还会发送贡献摘录与重点卡片。
-        </p>
-        <nav>
-          <button @click="openGraph(true)">样本图谱</button
-          ><button class="primary" @click="settings.close()">完成</button>
-        </nav>
-      </dialog>
-      <form @submit.prevent="search(query)">
-        <h1>
-          <svg viewBox="0 0 52 52" aria-hidden="true">
-            <path fill="#94ded3" d="M2 13 31 3v34L2 47z" />
-            <path fill="#19a999" d="M10 8 40 3v36L10 44z" />
-            <path fill="#08776f" d="M18 5 49 10v36L18 41z" />
-            <path
-              stroke="white"
-              stroke-width="2.7"
-              stroke-linecap="round"
-              d="m25 16 17 3m-17 5 17 3m-17 5 9 1.6"
-            /></svg
-          >PaperThread
-        </h1>
-        <div class="lookup">
-          <select v-model="mode" aria-label="检索方式">
-            <option value="auto">自动</option>
-            <option value="title">单篇</option>
-            <option value="topic">主题</option>
-          </select>
-          <input
-            v-model="query"
-            aria-label="搜索论文"
-            :placeholder="
-              mode === 'topic'
-                ? '研究领域、关键词或问题'
-                : mode === 'title'
-                  ? '论文标题、DOI 或平台 ID'
-                  : '标题、DOI、平台 ID、领域或问题'
-            "
-            maxlength="500"
-            :disabled="busy"
-          />
-          <button aria-label="搜索" :disabled="busy || !query.trim()">
-            <ArrowRight :size="21" />
-          </button>
-        </div>
-        <input
-          ref="picker"
-          type="file"
-          hidden
-          accept="application/pdf"
-          @change="upload"
-        />
-        <button
-          type="button"
-          class="upload"
-          :disabled="busy"
-          @click="picker.click()"
-        >
-          <Upload :size="18" />上传 PDF
-        </button>
-
-        <p v-if="error" role="alert">{{ error }}</p>
-      </form>
     </div>
-    <article v-else>
-      <div class="titleblock">
-        <small
-          >{{ paper.venue }}　{{ paper.date || paper.year }}　{{
-            paper.cited != null
-              ? '被引 ' + paper.cited.toLocaleString() + ' 次'
-              : ''
-          }}</small
-        >
-        <h1>{{ paper.title }}</h1>
-        <div class="authors">
-          {{ paper.authors?.join('　') || '作者未提供' }}
-        </div>
-        <p>{{ paper.institutions.join('　') }}</p>
-      </div>
-      <dl>
-        <dt>摘要</dt>
-        <dd>{{ paper.abstract || '未获取到原文摘要' }}</dd>
-        <dt>{{ paper.keyword_source === 'title' ? '标题词' : '关键词' }}</dt>
-        <dd class="authors">{{ paper.keywords?.join('； ') || '未提供' }}</dd>
-        <template v-if="paper.doi"
-          ><dt>DOI</dt>
-          <dd>{{ paper.doi }}</dd></template
-        >
-      </dl>
-      <nav class="actions">
-        <a
-          :href="localPdf || referenceUrl(paper)"
-          target="_blank"
-          rel="noopener"
-          ><ExternalLink :size="16" />查看原文</a
-        >
-        <a
-          v-if="localPdf || paper.pdf"
-          :href="localPdf || '/api/pdf/' + job"
-          target="_blank"
-          download="paper.pdf"
-          ><Download :size="16" />下载 PDF</a
-        >
-        <a
-          v-else-if="paper.oa?.some((u) => u?.startsWith('https://'))"
-          :href="paper.oa.find((u) => u?.startsWith('https://'))"
-          target="_blank"
-          >开放 PDF 来源</a
-        >
-        <span v-else>暂无开放 PDF</span>
-      </nav>
-      <h2>
-        参考文献 <span>{{ paper.refs.length }}</span>
-      </h2>
-      <ol>
-        <li
-          v-for="(x, i) in paper.refs.slice(0, expanded ? undefined : 10)"
-          :key="i"
-        >
-          <a :href="referenceUrl(x)" target="_blank" rel="noopener"
-            >{{ x.title }} <ExternalLink :size="14"
-          /></a>
-          <small>{{ x.authors?.slice(0, 3).join('，') }}　{{ x.year }}</small>
-        </li>
-      </ol>
-      <button
-        v-if="paper.refs.length > 10"
-        class="expand"
-        @click="expanded = !expanded"
+    <input
+      ref="picker"
+      type="file"
+      hidden
+      accept="application/pdf"
+      @change="upload"
+    />
+    <dialog ref="settings">
+      <h2>更多选项</h2>
+      <label
+        >论文或代码链接<input v-model="links" placeholder="多个链接用空格分隔"
+      /></label>
+      <label class="check"
+        ><input
+          type="checkbox"
+          v-model="online"
+        />上传后联网补全书目和开放全文</label
       >
-        {{
-          expanded
-            ? '收起参考文献'
-            : '展开其余 ' + (paper.refs.length - 10) + ' 篇'
-        }}
-      </button>
-    </article>
-    <p v-if="(paper || results) && error" role="alert">{{ error }}</p>
+      <p>
+        联网检索会发送标题或标识符。若配置了大模型，还会发送贡献摘录与重点卡片。
+      </p>
+      <nav>
+        <button class="primary" @click="settings.close()">完成</button>
+      </nav>
+    </dialog>
+    <div class="workspace">
+      <header>
+        <button v-if="paper || results" aria-label="返回" @click="clearReport">
+          <ArrowLeft :size="19" />
+        </button>
+        <strong>{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
+        <button v-if="paper" class="primary" @click="openGraph()">
+          <Network :size="17" />知识图谱
+        </button>
+        <small v-else-if="shelf !== '联网检索'"
+          ><Database :size="14" /> OpenAlex 样本库</small
+        >
+      </header>
+      <div v-if="busy" class="loading" role="status">
+        <LoaderCircle :size="30" />{{
+          percent !== null ? '上传 PDF　' + percent + '%' : message
+        }}<progress v-if="percent !== null" :value="percent" max="100" />
+      </div>
+      <Results
+        v-if="results && !paper"
+        :key="results.query"
+        :data="results"
+        @search="search"
+      />
+      <div v-else-if="!paper && shelf === '联网检索'" class="home">
+        <form @submit.prevent="search(query)">
+          <h2>检索学术文献</h2>
+          <div class="lookup">
+            <select v-model="mode" aria-label="检索方式">
+              <option value="auto">自动</option>
+              <option value="title">单篇</option>
+              <option value="topic">主题</option>
+            </select>
+            <input
+              v-model="query"
+              aria-label="搜索论文"
+              :placeholder="
+                mode === 'topic'
+                  ? '研究领域、关键词或问题'
+                  : mode === 'title'
+                    ? '论文标题、DOI 或平台 ID'
+                    : '标题、DOI、平台 ID、领域或问题'
+              "
+              maxlength="500"
+              :disabled="busy"
+            />
+            <button aria-label="搜索" :disabled="busy || !query.trim()">
+              <ArrowRight :size="21" />
+            </button>
+          </div>
+          <p>检索来源　OpenAlex、arXiv、Semantic Scholar、Crossref</p>
+          <div class="examples">
+            <h3>检索示例</h3>
+            <button
+              type="button"
+              v-for="(text, kind) in {
+                论文标题: 'Attention Is All You Need',
+                'arXiv ID': '1706.03762',
+                DOI: '10.1038/nature14539',
+                研究主题: '深度学习',
+              }"
+              :key="kind"
+              @click="mode = kind === '研究主题' ? 'topic' : 'auto'; query = text; search(text)"
+            >
+              <span>{{ kind }}</span>{{ text }}<ArrowRight :size="16" />
+            </button>
+          </div>
+          <p v-if="error" role="alert">{{ error }}</p>
+        </form>
+      </div>
+      <div v-else-if="!paper">
+        <p v-if="error" role="alert">{{ error }}</p>
+        <Library :shelf="shelf" @read="readSample" @graph="showSample" />
+      </div>
+      <article v-else>
+        <div class="titleblock">
+          <small
+            >{{ paper.venue }}　{{ paper.date || paper.year }}　{{
+              paper.cited != null
+                ? '被引 ' + paper.cited.toLocaleString() + ' 次'
+                : ''
+            }}</small
+          >
+          <h1>{{ paper.title }}</h1>
+          <div class="authors">
+            {{ paper.authors?.join('　') || '作者未提供' }}
+          </div>
+          <p>{{ paper.institutions.join('　') }}</p>
+        </div>
+        <dl>
+          <dt>摘要</dt>
+          <dd>{{ paper.abstract || '未获取到原文摘要' }}</dd>
+          <dt>{{ paper.keyword_source === 'title' ? '标题词' : '关键词' }}</dt>
+          <dd class="authors">{{ paper.keywords?.join('； ') || '未提供' }}</dd>
+          <template v-if="paper.doi"
+            ><dt>DOI</dt>
+            <dd>{{ paper.doi }}</dd></template
+          >
+        </dl>
+        <nav class="actions">
+          <a
+            :href="localPdf || referenceUrl(paper)"
+            target="_blank"
+            rel="noopener"
+            ><ExternalLink :size="16" />查看原文</a
+          >
+          <a
+            v-if="localPdf || paper.pdf"
+            :href="localPdf || '/api/pdf/' + job"
+            target="_blank"
+            download="paper.pdf"
+            ><Download :size="16" />下载 PDF</a
+          >
+          <a
+            v-else-if="paper.oa?.some((u) => u?.startsWith('https://'))"
+            :href="paper.oa.find((u) => u?.startsWith('https://'))"
+            target="_blank"
+            >开放 PDF 来源</a
+          >
+          <span v-else>暂无开放 PDF</span>
+        </nav>
+        <h2>
+          参考文献 <span>{{ paper.refs.length }}</span>
+        </h2>
+        <ol>
+          <li
+            v-for="(x, i) in paper.refs.slice(0, expanded ? undefined : 10)"
+            :key="i"
+          >
+            <a :href="referenceUrl(x)" target="_blank" rel="noopener"
+              >{{ x.title }} <ExternalLink :size="14"
+            /></a>
+            <small>{{ x.authors?.slice(0, 3).join('，') }}　{{ x.year }}</small>
+          </li>
+        </ol>
+        <button
+          v-if="paper.refs.length > 10"
+          class="expand"
+          @click="expanded = !expanded"
+        >
+          {{
+            expanded
+              ? '收起参考文献'
+              : '展开其余 ' + (paper.refs.length - 10) + ' 篇'
+          }}
+        </button>
+      </article>
+      <p v-if="(paper || results) && error" role="alert">{{ error }}</p>
+    </div>
   </div>
 </template>
 
@@ -397,7 +463,7 @@ form,
 article,
 [role='alert'] {
   max-width: 720px;
-  margin: 6vh auto 0;
+  margin: 32px auto 0;
   padding: 0 24px 24px;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -418,45 +484,121 @@ small,
 a {
   color: var(--blue);
 }
-.home {
-  --ink: #16343b;
-  --muted: #566f77;
-  --wash: #e4f4f1;
-  --gold: #ad4526;
-  color-scheme: light;
-  color: var(--ink);
-  min-height: 100dvh;
+
+.reader {
+  --blue: #087e74;
+  --line: #e3e9ed;
+  --wash: #e9f2f3;
+  --ink: #1b3441;
+  --muted: #5d7380;
   display: grid;
-  place-items: center;
-  background:
-    radial-gradient(ellipse at 50% 0%, #eaf8f5, transparent 64%), #fafcfb;
+  grid-template-columns: 206px minmax(0, 1fr);
 }
-.options {
-  position: absolute;
-  right: 24px;
-  top: 22px;
-  padding: 12px;
-  color: #537370;
-}
-form {
-  width: min(100%, 720px);
-  margin: 0;
-  padding: 24px clamp(16px, 4vw, 30px) 15vh;
-  text-align: center;
-}
-.home h1 {
+.rail {
+  background: #f4f7f9;
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  border-right: 1px solid var(--line);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  font:
-    600 clamp(34px, 6vw, 52px) Georgia,
-    serif;
-  letter-spacing: -0.045em;
-  margin: 0 0 36px;
+  flex-direction: column;
+  padding: 0 14px 18px;
+  gap: 4px;
+  overflow: auto;
 }
-h1 svg {
-  width: 1.06em;
+.rail .brand {
+  height: 68px;
+  flex: none;
+  padding: 0 7px;
+  gap: 9px;
+  color: #173643;
+  font-size: 20px;
+}
+.brand svg {
+  width: 30px;
+}
+.rail button {
+  font-size: 14px;
+  font-weight: 500;
+  gap: 12px;
+  padding: 12px 14px;
+  color: #415966;
+  border-radius: 7px;
+}
+.rail button :deep(svg) {
+  width: 18px;
+  height: 18px;
+}
+.rail .import {
+  justify-content: center;
+  color: white;
+  background: #087e74;
+  margin: 12px 2px 5px;
+  gap: 7px;
+}
+.rail .import:hover,
+.primary:hover {
+  background: #076c63;
+  color: white;
+}
+.rail .chosen {
+  color: #047368;
+  background: #dcefeb;
+  font-weight: 650;
+}
+.group {
+  font-size: 12px;
+  font-weight: 550;
+  color: #6c8290;
+  margin: 24px 14px 6px;
+}
+.spacer {
+  flex: 1;
+}
+.workspace {
+  min-width: 0;
+}
+.workspace header {
+  padding: 0 24px;
+  gap: 12px;
+  height: 68px;
+}
+.workspace header strong {
+  font-size: 18px;
+}
+.workspace header small {
+  margin-left: auto;
+  font-size: 12px;
+  color: #657987;
+}
+.home form {
+  margin: 32px 0;
+  max-width: 870px;
+}
+.home p {
+  font-size: 13px;
+  margin: 18px 0;
+}
+@media (max-width: 850px) {
+  .reader {
+    grid-template-columns: 58px minmax(0, 1fr);
+  }
+  .rail {
+    padding: 0 6px 14px;
+  }
+  .rail span,
+  .group {
+    display: none;
+  }
+  .rail .brand {
+    padding: 0 8px;
+  }
+  .workspace header {
+    padding: 0 14px;
+  }
+  .workspace header strong {
+    font-size: 16px;
+  }
 }
 .lookup {
   display: flex;
@@ -464,7 +606,7 @@ h1 svg {
   gap: 14px;
   background: white;
   border: 1px solid #cddeda;
-  border-radius: 36px;
+  border-radius: 9px;
   padding: 9px 10px 9px 22px;
   box-shadow:
     0 10px 34px #22594e0d,
@@ -492,7 +634,7 @@ h1 svg {
   color: #75868b;
 }
 .lookup button {
-  border-radius: 50%;
+  border-radius: 7px;
   background: #08776f;
   color: white;
   padding: 11px;
@@ -500,17 +642,24 @@ h1 svg {
 .lookup button:hover {
   background: #065e58;
 }
-.upload {
-  margin: 26px auto 0;
-  padding: 16px 46px;
-  color: #086c64;
-  background: #e4f4f0;
-  border-radius: 32px;
-  font-weight: 600;
-  font-size: 18px;
+.examples {
+  margin-top: 38px;
 }
-.upload:hover {
-  background: #d3ede7;
+.examples button {
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 16px 8px;
+}
+.examples span {
+  color: var(--muted);
+  min-width: 84px;
+}
+.examples svg {
+  margin-left: auto;
+  flex: none;
+  color: #08776f;
 }
 form p {
   margin: 22px auto 0;
@@ -568,7 +717,7 @@ dialog p {
   font-size: 12px;
 }
 .primary {
-  background: #285dd2;
+  background: #087e74;
   color: white;
   padding: 11px 20px;
   border-radius: 9px;
@@ -632,7 +781,7 @@ article {
   line-height: 1.9;
 }
 .titleblock {
-  text-align: center;
+  text-align: left;
   margin-bottom: 32px;
 }
 .titleblock small {
@@ -646,7 +795,7 @@ article {
 }
 .authors,
 article a {
-  color: #315d96;
+  color: #08776f;
 }
 dl {
   display: grid;
