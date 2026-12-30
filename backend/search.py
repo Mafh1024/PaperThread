@@ -7,7 +7,7 @@ import re
 from xml.etree import ElementTree
 
 from .papers import identifiers, norm, unique
-from .sources import ArxivClient, OpenAlexClient, alex, reason, semantic
+from .sources import ArxivClient, OpenAlexClient, alex, env_setting, reason, semantic
 from .store import key, save
 
 ALIASES = {
@@ -60,6 +60,7 @@ async def search(f, q, topic=False):
         return [alex(x) for x in d["results"] if x.get("title")]
 
     async def s2():
+        key_val = env_setting("S2_KEY")
         d = await f.json(
             "https://api.semanticscholar.org/graph/v1/paper/search",
             dict(
@@ -67,7 +68,7 @@ async def search(f, q, topic=False):
                 limit=20,
                 fields="title,year,externalIds,authors,citationCount,abstract,openAccessPdf,url",
             ),
-            headers={"x-api-key": os.environ["S2_KEY"]} if os.getenv("S2_KEY") else {},
+            headers={"x-api-key": key_val} if key_val else {},
         )
         return [semantic(x) for x in d["data"] if x.get("title")]
 

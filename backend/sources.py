@@ -1,6 +1,9 @@
 import asyncio
 import os
+import re
 import time
+import unicodedata
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
@@ -30,6 +33,21 @@ class SourceUnavailable(RuntimeError):
     """上游数据源因配额耗尽或持续限流进入熔断冷却，调用方应快速跳过而非逐条等待。"""
 
 
+def env_setting(name):
+    """读取环境变量，未设置时回退根目录 gitignored 的 .env（与 DEEPSEEK_API_KEY 一致）。"""
+    if os.getenv(name):
+        return os.environ[name]
+    try:
+        with open(".env", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith(name + "="):
+                    return line.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
 class Fetch:
     def __init__(self, client):
         self.client = client
@@ -37,9 +55,19 @@ class Fetch:
         self.next = {}
         self.backoff = {}
         self.blocked = {}
+        self.penalty = {}
+        self.query_lock = asyncio.Lock()
 
     def is_blocked(self, host):
         return self.blocked.get(host, 0) > time.monotonic()
+
+    @staticmethod
+    def _lane(url, params):
+        """OpenAlex 按单实体 DOI/ID 查询免费，而 search/filter 消耗每日预算，分开熔断互不误伤。"""
+        host = urlsplit(url).hostname
+        if host == "api.openalex.org" and params and ("search" in params or "filter" in params):
+            return host + ":metered"
+        return host
 
     @staticmethod
     def _interval(host):
@@ -47,16 +75,20 @@ class Fetch:
             return 3.1
         if "semanticscholar" in host:
             return 1.0
+        if host == "api.crossref.org":
+            return 0.25
+        if host == "api.openalex.org":
+            return 0.12
         return 0.2
 
-    async def _reserve_slot(self, host):
+    async def _reserve_slot(self, lane, host):
         """锁内只分配请求发出时间槽，HTTP 请求在锁外并发执行，遵守域名间隔但不互相堵死。"""
         lock = self.locks.setdefault(host, asyncio.Lock())
         async with lock:
-            if (until := self.blocked.get(host, 0)) > time.monotonic():
-                raise SourceUnavailable(f"{host} 限流冷却中，剩余 {int(until - time.monotonic())} 秒")
+            if (until := self.blocked.get(lane, 0)) > time.monotonic():
+                raise SourceUnavailable(f"{lane} 限流冷却中，剩余 {int(until - time.monotonic())} 秒")
             slot = max(time.monotonic(), self.next.get(host, 0))
-            self.next[host] = slot + self._interval(host)
+            self.next[host] = slot + self._interval(host) * self.penalty.get(lane, 1.0)
         return slot
 
     async def _release_slot(self, host, slot):
@@ -71,45 +103,57 @@ class Fetch:
         cache = key([url, params, "parser6"] if pdf else [url, params])
         if (v := read("pdf" if pdf else "response", cache, 86400)) is not None:
             return v
+        lane = self._lane(url, params)
         for attempt in range(2):
-            slot = await self._reserve_slot(host)
+            slot = await self._reserve_slot(lane, host)
             try:
                 await asyncio.sleep(max(0, slot - time.monotonic()))
             except BaseException:
                 await self._release_slot(host, slot)
                 raise
             try:
-                async with self.client.stream(
-                    "GET", url, params=params, headers=headers
-                ) as r:
-                    if r.status_code in (429, 500, 502, 503, 504):
-                        delay = min(30, self.backoff.get(host, 0.5) * 2)
-                        self.backoff[host] = delay
-                        retry = r.headers.get("Retry-After", "")
-                        retry_sec = int(retry) if retry.isdigit() else 0
-                        # 日配额耗尽等长冷却（如 OpenAlex Retry-After 数小时）立即熔断，避免每条文献空等退避再被上层超时掐断。
-                        if r.status_code == 429 and retry_sec > 60:
-                            self.blocked[host] = time.monotonic() + min(retry_sec, 3600)
-                            self.next.pop(host, None)
-                            raise SourceUnavailable(f"{host} 配额耗尽或长期限流（Retry-After {retry_sec}s），本次分析熔断跳过")
-                        if r.status_code == 429 and attempt == 1:
-                            # 连续两次 429 说明当前出口 IP 被限流，短熔断 120 秒。
-                            self.blocked[host] = time.monotonic() + 120
-                            raise SourceUnavailable(f"{host} 连续触发 429 限流，短熔断 120 秒")
-                        if retry_sec:
-                            delay = max(delay, min(retry_sec, 60))
-                        async with self.locks.setdefault(host, asyncio.Lock()):
-                            self.next[host] = max(self.next.get(host, 0), time.monotonic() + delay)
-                        if not attempt:
-                            continue
-                    else:
-                        self.backoff.pop(host, None)
-                    r.raise_for_status()
-                    data = bytearray()
-                    async for block in r.aiter_bytes():
-                        data.extend(block)
-                        if len(data) > 25 * 1024**2:
-                            raise ValueError("文件超过 25 MB")
+                # arXiv 官方要求 search_query 同一时刻只保持一个连接，并发 search 会被服务端挂起惩罚。
+                ctx = (
+                    self.query_lock
+                    if host.endswith("arxiv.org") and params and "search_query" in params
+                    else nullcontext()
+                )
+                async with ctx:
+                    async with self.client.stream(
+                        "GET", url, params=params, headers=headers
+                    ) as r:
+                        if r.status_code in (429, 500, 502, 503, 504):
+                            delay = min(30, self.backoff.get(lane, 0.5) * 2)
+                            self.backoff[lane] = delay
+                            retry = r.headers.get("Retry-After", "") or r.headers.get("X-RateLimit-Reset", "")
+                            retry_sec = int(retry) if retry.isdigit() else 0
+                            # 日配额耗尽等长冷却（如 OpenAlex Retry-After 数小时）立即熔断，避免每条文献空等退避再被上层超时掐断。
+                            if r.status_code == 429 and retry_sec > 60:
+                                self.blocked[lane] = time.monotonic() + min(retry_sec, 86400)
+                                self.next.pop(host, None)
+                                raise SourceUnavailable(f"{lane} 配额耗尽或长期限流（Retry-After {retry_sec}s），本次分析熔断跳过")
+                            if r.status_code == 429 and attempt == 1:
+                                # 普通瞬时 429 不全局拉黑域名（避免连累后续整篇乃至下一篇论文），仅本次放弃并提高后续请求间隔降速。
+                                self.penalty[lane] = min(8.0, self.penalty.get(lane, 1.0) * 2)
+                                raise SourceUnavailable(f"{lane} 当前请求触发 429 限流，已自适应降速并跳过本条")
+                            if r.status_code == 429:
+                                self.penalty[lane] = min(8.0, self.penalty.get(lane, 1.0) * 1.5)
+                            if retry_sec:
+                                delay = max(delay, min(retry_sec, 30))
+                            async with self.locks.setdefault(host, asyncio.Lock()):
+                                self.next[host] = max(self.next.get(host, 0), time.monotonic() + delay)
+                            if not attempt:
+                                continue
+                        else:
+                            self.backoff.pop(lane, None)
+                            if lane in self.penalty and self.penalty[lane] > 1.0:
+                                self.penalty[lane] = max(1.0, self.penalty[lane] * 0.85)
+                        r.raise_for_status()
+                        data = bytearray()
+                        async for block in r.aiter_bytes():
+                            data.extend(block)
+                            if len(data) > 25 * 1024**2:
+                                raise ValueError("文件超过 25 MB")
                 if pdf:
                     if not data.startswith(b"%PDF"):
                         raise ValueError("非 PDF")
@@ -135,10 +179,13 @@ class Fetch:
 
 class ArxivClient:
     async def lookup(self, f, p):
+        title = unicodedata.normalize("NFKD", p.get("title") or "")
+        title = "".join(c for c in title if not unicodedata.combining(c))
+        title = " ".join(re.sub(r"[\"“”‘’&]", " ", title).split())[:160]
         params = (
             {"id_list": p["arxiv"]}
             if p.get("arxiv")
-            else {"search_query": 'ti:"' + p["title"] + '"', "max_results": 1}
+            else {"search_query": 'ti:"' + title + '"', "max_results": 1}
         )
         if p.get("raw") and not p.get("arxiv"):
             params["max_results"] = 5
@@ -221,10 +268,11 @@ class SemanticScholarClient:
         )
         if not id:
             params.update(query=p["title"], limit=1)
+        key_val = env_setting("S2_KEY")
         d = await f.json(
             base + (quote(id, safe=":") if id else "search"),
             params,
-            headers={"x-api-key": os.environ["S2_KEY"]} if os.getenv("S2_KEY") else {},
+            headers={"x-api-key": key_val} if key_val else {},
         )
         if not id:
             rows = d.get("data") or []
@@ -277,8 +325,9 @@ class OpenAlexClient:
     base = "https://api.openalex.org/works"
 
     async def request(self, f, path, params):
-        if os.getenv("OPENALEX_KEY"):
-            params["api_key"] = os.environ["OPENALEX_KEY"]
+        key_val = env_setting("OPENALEX_KEY")
+        if key_val:
+            params["api_key"] = key_val
         return await f.json(self.base + path, params)
 
     async def lookup(self, f, p):
@@ -290,15 +339,20 @@ class OpenAlexClient:
             "/" + id if id else "",
             {} if id else {"search": p["title"], "per_page": 5 if p.get("raw") else 1},
         )
-        if not id and p.get("raw"):
-            return select_reference(p, [alex(row) for row in d["results"]])
-        return alex(d if id else d["results"][0])
+        if id:
+            return alex(d) if d and d.get("id") else None
+        results = d.get("results") or []
+        if not results:
+            return None
+        if p.get("raw"):
+            return select_reference(p, [alex(row) for row in results])
+        return alex(results[0])
 
     async def batch(self, f, ids):
         d = await self.request(
             f, "", {"filter": "openalex_id:" + "|".join(ids), "per_page": len(ids)}
         )
-        return list(map(alex, d["results"]))
+        return list(map(alex, d.get("results") or []))
 
 
 class CrossRefClient:
@@ -324,6 +378,9 @@ class CrossRefClient:
     def record(d):
         if not d.get("title"):
             raise ValueError("Crossref 未返回有标题的书目")
+        abstract = ""
+        if d.get("abstract"):
+            abstract = " ".join(re.sub(r"<[^>]+>", " ", d["abstract"]).split())
         return dict(
             title=d["title"][0],
             year=(d.get("issued", {}).get("date-parts") or [[None]])[0][0],
@@ -333,6 +390,7 @@ class CrossRefClient:
             ],
             urls=[d.get("URL") or "https://doi.org/" + d["DOI"]],
             sources=["Crossref"],
+            **(dict(abstract=abstract) if abstract else {}),
             **identifiers(d["DOI"]),
         )
 

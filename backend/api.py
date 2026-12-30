@@ -27,7 +27,8 @@ async def lifespan(app):
         if read("job", id)["status"] in ("queued", "running"):
             save("job", id, dict(status="failed", message="服务重启，请重新提交"))
     app.state.queue = asyncio.Queue(maxsize=8)
-    async with httpx.AsyncClient(timeout=20) as client:
+    # 单请求连接 5s / 单次读写 12s 硬上限，避免慢响应长期占用连接与协程；外层阶段另有总预算兜底。
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
         fetch = app.state.fetch = Fetch(client)
 
         async def worker():

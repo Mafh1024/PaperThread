@@ -686,3 +686,157 @@ def test_arxiv_batch_ids_and_slot_release(local):
 
     import time
     asyncio.run(run())
+
+
+def test_openalex_free_doi_lane_survives_metered_budget_429(local):
+    from backend.sources import OpenAlexClient, SourceUnavailable
+
+    seen = []
+
+    def handler(req):
+        seen.append((str(req.url.path), req.url.params.get("search")))
+        if "search" in req.url.params:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "53326"},
+                json={"error": "Rate limit exceeded", "message": "Insufficient budget"},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "https://openalex.org/W123",
+                "title": "Deep learning",
+                "publication_year": 2015,
+                "authorships": [],
+                "abstract_inverted_index": {"Deep": [0], "learning": [1]},
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            f = Fetch(client)
+            try:
+                await OpenAlexClient().lookup(f, {"title": "nonexistent search query", "raw": "x"})
+            except SourceUnavailable:
+                pass
+            # search 计费通道熔断后再次 search 立即失败，不发请求
+            try:
+                await OpenAlexClient().lookup(f, {"title": "another search", "raw": "y"})
+                raise AssertionError("expected SourceUnavailable on metered lane")
+            except SourceUnavailable:
+                pass
+            # 单实体 DOI 免费通道不受 search 配额熔断影响，仍能补到摘要
+            row = await OpenAlexClient().lookup(f, {"doi": "10.1038/nature14539", "title": "Deep learning"})
+            assert row and row["abstract"] == "Deep learning" and row["openalex"] == "W123"
+
+    asyncio.run(run())
+    searches = [c for c in seen if c[1]]
+    assert len(searches) == 1
+
+
+def test_env_setting_reads_dotenv_for_openalex_key(local):
+    from backend.sources import OpenAlexClient, env_setting
+
+    with open(".env", "w", encoding="utf-8") as fh:
+        fh.write("OPENALEX_KEY=test-oa-key-123\n")
+    assert env_setting("OPENALEX_KEY") == "test-oa-key-123"
+
+    params_seen = []
+
+    def handler(req):
+        params_seen.append(dict(req.url.params))
+        return httpx.Response(200, json={"id": "https://openalex.org/W9", "title": "T"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await OpenAlexClient().lookup(Fetch(client), {"doi": "10.1234/x"})
+
+    asyncio.run(run())
+    assert params_seen and params_seen[0].get("api_key") == "test-oa-key-123"
+
+
+def test_analyze_global_budgets_and_skips_chinese_crossref(local, monkeypatch):
+    import json as _json
+
+    monkeypatch.setenv("PT_ROOT_BUDGET", "1.5")
+    monkeypatch.setenv("PT_RESOLVE_BUDGET", "1.5")
+    monkeypatch.setenv("PT_DEEP_BUDGET", "1.0")
+    monkeypatch.setenv("PT_CLEAN_BUDGET", "1.0")
+    monkeypatch.setenv("PT_ARXIV_BATCH_BUDGET", "1.0")
+    monkeypatch.setenv("PT_SEARCH_TIMEOUT", "5")
+    monkeypatch.setenv("PT_ID_TIMEOUT", "5")
+    monkeypatch.setenv("PT_ARXIV_TITLE_MAX", "6")
+
+    root_title = "Fast Bounded Bibliography Alignment Study"
+    refs_text = "\n".join(
+        f"[{i}] Smith J. A distinct research paper on graph networks number {i}. {2000 + i}."
+        for i in range(1, 25)
+    ) + "\n" + "\n".join(
+        f"[{i}] 王攀, 田露. 中文机理研究论文第{i}号[J]. 某学报, 2024, 12(3): 1-8."
+        for i in range(25, 35)
+    )
+    lines = refs_text.split("\n")
+    pages = [
+        f"{root_title}\nAuthors\nAbstract\nWe study bounded bibliography alignment with experiments.\n"
+        "1. Methods\nWe propose an approach citing [1-5] and 王攀 的研究.\nReferences\n" + "\n".join(lines[:12]),
+        "\n".join(lines[12:24]),
+        "\n".join(lines[24:]),
+    ]
+    data = _make_pdf_pages(pages)
+
+    cr_ref_queries = []
+    cr_cn_queries = []
+
+    async def handler(req):
+        host = req.url.host
+        params = req.url.params
+        if host == "export.arxiv.org":
+            if params.get("id_list") or params.get("max_results") == "1":
+                return httpx.Response(200, text='<feed xmlns="http://www.w3.org/2005/Atom"/>')
+            # 模拟 arXiv 慢标题搜索挂起 30 秒
+            await asyncio.sleep(30)
+            return httpx.Response(200, text='<feed xmlns="http://www.w3.org/2005/Atom"/>')
+        if host == "api.crossref.org":
+            if params.get("rows") == "1":
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "items": [
+                                dict(
+                                    title=[root_title],
+                                    DOI="10.1234/root-fast",
+                                    URL="https://doi.org/10.1234/root-fast",
+                                    issued={"date-parts": [[2024]]},
+                                )
+                            ]
+                        }
+                    },
+                )
+            q = params.get("query.bibliographic", "")
+            cr_ref_queries.append(q)
+            if "中文机理研究" in q or "王攀" in q:
+                cr_cn_queries.append(q)
+            await asyncio.sleep(30)
+            return httpx.Response(200, json={"message": {"items": []}})
+        if host == "api.openalex.org":
+            return httpx.Response(429, headers={"Retry-After": "99999"}, json={"error": "budget"})
+        if host == "api.semanticscholar.org":
+            return httpx.Response(429, json={"message": "Too Many Requests"})
+        raise AssertionError(f"unexpected host {host}")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            t0 = time.monotonic()
+            state = await analyze("budget-job", "", data, [], 6, True, lambda m: None, Fetch(client))
+            elapsed = time.monotonic() - t0
+            report = store.read("report", "budget-job")
+            assert state in ("done", "partial")
+            assert len(report["cards"]) == 6
+            assert any("时间预算" in e for e in report["errors"])
+            return elapsed
+
+    elapsed = asyncio.run(run())
+    assert elapsed < 12.0, f"analyze took {elapsed:.2f}s, expected well under budget"
+    # 纯中文无 DOI 条目不应进入 Crossref 书目检索
+    assert cr_cn_queries == []
