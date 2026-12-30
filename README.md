@@ -69,9 +69,9 @@ npm run dev -- --port 5186
 
 - `DATABASE_URL` 可设为 `mysql+pymysql://USER:PASSWORD@127.0.0.1:3306/paperthread?charset=utf8mb4`。使用已有数据库，自动创建 pt_records 表，按 kind 和 id 保存任务、解析块、书目、引用语境、来源等级、卡片、报告、图谱和缓存。未配置时使用 paperthread.sqlite。原样本表和 public/papers.json 不会被修改。
 - `NEO4J_URI`、`NEO4J_USER`、`NEO4J_PASSWORD` 启用 NetworkX 到 Neo4j 的同步。PTNode 按 job 和 id 隔离，layer 区分三层。引用、撰写、主题、合作、共现关系按任务合并，合作及共现用固定方向只存一次。同步失败仍可读取本次图谱。
-- `S2_KEY` 和 `OPENALEX_KEY` 可配置检索凭据。联网时向 arXiv、Semantic Scholar、OpenAlex 和 Crossref 发送检索词或标识符。手动附加链接只保存，不请求。仅下载允许列表中的 HTTPS 开放 PDF，不追踪跳转。付费或受限来源请手动上传有权使用的文件。
+- `S2_KEY` 和 `OPENALEX_KEY` 可配置检索凭据。联网时向 arXiv、Semantic Scholar、OpenAlex 和 Crossref 发送检索词或标识符。OpenAlex 未配 `OPENALEX_KEY` 时使用出口 IP 共享每日免费额度；若配额耗尽或持续 429，会自动熔断跳过该源并继续用 arXiv/Crossref 查找，不再逐条空等超时。Crossref 默认带 polite pool `mailto`（可用 `CROSSREF_MAILTO` 环境变量改成自己的邮箱）。各数据源按域名间隔并发请求，避免单域名锁内串行等待导致超时。手动附加链接只保存，不请求。仅下载允许列表中的 HTTPS 开放 PDF，不追踪跳转。付费或受限来源请手动上传有权使用的文件。
 - 默认用原句摘录和相邻引用定位贡献。配置 `LLM_URL`（完整 Chat Completions 地址）、`LLM_MODEL` 和 `LLM_KEY` 后，联网分析会把最多 5 条目标摘录和 8 张参考卡片（含引用上下文）交给模型比较，不发送整篇或其他文献。模型失败保留原句。
-- `DEEPSEEK_API_KEY` 可写在环境变量或仓库根目录的 `.env`（已被 Git 忽略）中，可选 `DEEPSEEK_MODEL`（默认 `deepseek-chat`）和 `DEEPSEEK_URL`（默认 `https://api.deepseek.com/chat/completions`）。联网分析时，对缺少 DOI/arXiv 的 PDF 原文书目（最多 150 条，每批 25 条）批量清洗题名、作者和年份，结果缓存 7 天。清洗字段须能在原文核实才采纳，外部题录仍由 OpenAlex、Crossref、arXiv 核验；模型请求失败时沿用本地解析字段。
+- `DEEPSEEK_API_KEY` 可写在环境变量或仓库根目录的 `.env`（已被 Git 忽略）中，可选 `DEEPSEEK_MODEL`（默认 `deepseek-chat`）和 `DEEPSEEK_URL`（默认 `https://api.deepseek.com/chat/completions`）。联网分析时，对缺少 DOI/arXiv 的 PDF 原文书目（最多 150 条，每批 20 条、并发 4 批）批量清洗题名、作者和年份，结果缓存 7 天。为避免外部源限流拖慢整体分析，各阶段设有默认硬时间预算（根论文匹配 6s、清洗与 arXiv 批量预取各 10s、书目补全池 12s、重点全文 6s），到点即带已获取结果生成卡片与图谱，可用 `PT_ROOT_BUDGET`、`PT_CLEAN_BUDGET`、`PT_ARXIV_BATCH_BUDGET`、`PT_RESOLVE_BUDGET`、`PT_DEEP_BUDGET` 环境变量调整。清洗字段须能在原文核实才采纳，外部题录仍由 OpenAlex、Crossref、arXiv 核验；模型请求失败时沿用本地解析字段。
 
 ## API 与统计范围
 
@@ -83,6 +83,8 @@ npm run dev -- --port 5186
 ## 三层知识图谱
 
 Vue 3、[kgstrata](https://github.com/iiwish/kgstrata) 和 Three.js 共用同一画布。样本入口读取 public/papers.json，无需启动数据库。数据来自本地 PaperThread 的 OpenAlex 样本，保留论文和作者 ID。更新快照时，可对已启动的同结构数据库执行 `python3 scripts/export.py -u 用户名 -p`，其他 MySQL 客户端连接选项可一并传入。
+
+Windows 桌面端默认将 WebGL 交给 SwiftShader 软件渲染并将画布像素比封顶为 1（UI 合成不变），规避部分 AMD 核显驱动（`amdkmdag.sys`）在 3D 图谱下触发 LiveKernelEvent 141 导致全屏黑屏、壁纸/覆盖层软件连带退出的问题；画布在静置时不重复绘制。显卡驱动正常、希望改用硬件 WebGL 的用户，可在启动前设置环境变量 `PT_HARDWARE_GL=1`。
 
 - 输入标题、OpenAlex 论文 ID、关键词或作者，选择搜索结果更换中心。点击图中节点查看详情，选中论文可继续以它为中心探索。
 - 上层展示关键词共现，中层展示论文引用，下层展示作者合作。跨层表示主题和署名。右侧“引用 →”表示当前论文引用该行论文，“被引 ←”表示该行论文引用当前论文。
