@@ -16,10 +16,11 @@ from backend.sources import ArxivClient, CrossRefClient, Fetch, full
 
 @pytest.fixture(autouse=True)
 def local(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     db = create_engine("sqlite:///" + str(tmp_path / "test.sqlite"))
     monkeypatch.setattr(api, "db", db)
     monkeypatch.setattr(store, "db", db)
-    for name in ("LLM_URL", "NEO4J_URI", "OPENALEX_KEY", "S2_KEY"):
+    for name in ("LLM_URL", "NEO4J_URI", "OPENALEX_KEY", "S2_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     store.schema.create_all(db)
     yield
@@ -439,3 +440,155 @@ def test_rate_limit_obeys_retry_after(monkeypatch):
             assert len(waits) == 2 and waits[-1] > 4.5
 
     asyncio.run(run())
+
+
+def test_reference_fields_aps_and_gb():
+    from backend.papers import reference
+
+    aps = reference(
+        "M. A. Ruderman and C. Kittel, Indirect exchange coupling of nuclear magnetic moments by conduction electrons, Phys. Rev. 96, 99 (1954).",
+        1,
+    )
+    assert aps["title"] == "Indirect exchange coupling of nuclear magnetic moments by conduction electrons"
+    assert aps["authors"][0] == "M. A. Ruderman" and aps["year"] == 1954
+
+    gb = reference(
+        "王攀, 田露, 杨思琪, 等. 麝香草酚对李斯特菌的抗菌机理研究[J]. 陕西科技大学学报, 2026, 44(4): 86-92.",
+        2,
+    )
+    assert gb["title"] == "麝香草酚对李斯特菌的抗菌机理研究"
+    assert gb["authors"][:2] == ["王攀", "田露"] and gb["year"] == 2026
+
+    # arXiv 编号前缀不能被误当发表年份
+    vi = reference(
+        "Dosovitskiy A, Beyer L, et al. An image is worth 16×16 words: transformers for image recognition at scale[J]. CoRR, 2020, abs/2010.11929.",
+        3,
+    )
+    assert vi["year"] == 2020 and vi["arxiv"] == "2010.11929"
+
+
+def test_select_reference_surname_first_initials():
+    from backend.papers import reference, select_reference
+
+    ref = reference(
+        "Ronneberger O, Fischer P, Brox T. U-Net: Convolutional networks for biomedical image segmentation[J]. MICCAI, 2015.",
+        7,
+    )
+    cand = dict(
+        title="U-Net: Convolutional networks for biomedical image segmentation",
+        authors=["Olaf Ronneberger", "Philipp Fischer"],
+        year=2015,
+        doi="10.1007/unet",
+    )
+    assert select_reference(ref, [cand]) == cand
+    bad_initial = dict(cand, authors=["Philipp Fischer"])
+    assert select_reference(ref, [bad_initial]) is None
+
+
+def _make_pdf_pages(pages):
+    with pymupdf.open() as doc:
+        for text in pages:
+            page = doc.new_page()
+            page.insert_textbox(
+                pymupdf.Rect(36, 36, 560, 806), text, fontname="china-s", fontsize=10
+            )
+        return doc.tobytes()
+
+
+def test_parse_latex_abstract_no_colon_and_letter_labels():
+    refs = "\n".join(
+        f"[{k}]Karim A. Author, A long paper title number {i} here, {2010 + i}, arXiv:2601.{1000 + i}."
+        for i, k in enumerate(["Adi26", "Bra16", "Con18", "Doe20", "Eva22"], 1)
+    )
+    text = (
+        "A Study of Topology\nAuthors\nAbstract\nWe study topology and prove several new theorems about spaces.\n"
+        "1. Introduction\nThis introduction cites [Adi26].\nReferences\n" + refs
+    )
+    p = LocalFallback.parse(_make_pdf_pages([text]))
+    assert p["abstract"].startswith("We study topology") and "1. Introduction" not in p["abstract"]
+    assert len(p["refs"]) == 5 and all(r["year"] for r in p["refs"])
+    assert all(not r["numbers"] for r in p["refs"])
+    assert "A long paper title number 1" in p["refs"][0]["title"]
+
+
+def test_bibliography_start_ignores_toc():
+    body_refs = "\n".join(f"[{i}] Author {i}. A long enough paper title {i}. {2000+i}." for i in range(1, 7))
+    text = (
+        "Contents\n1 Introduction .... 1\nReferences\n412\n1 Introduction\n"
+        "We start with a long introduction paragraph that must not be truncated by the table of contents.\n"
+        "References\n" + body_refs
+    )
+    p = LocalFallback.parse(_make_pdf_pages([text]))
+    assert len(p["refs"]) == 6
+    assert any("must not be truncated" in c["text"] for c in p["chunks"])
+
+
+def test_parse_fullwidth_cnki_abstract_and_refs():
+    text = (
+        "某研究论文题目\n张三，李四\n【摘要】目的 观察效果并验证方法。方法 采用对照实验分析样本。\n【关键词】效果;方法\n"
+        "1 引言\n本文引用已有研究［1］。\n【参考文献】\n［1］王攀, 田露. 抗菌机理研究[J]. 某学报, 2024, 12(3): 1-8.\n"
+        "［2］李雷. 另一种方法[J]. 另一学报, 2023, 11(2): 9-15."
+    )
+    p = LocalFallback.parse(_make_pdf_pages([text]))
+    assert "观察效果" in p["abstract"] and "目的\n目的" not in p["abstract"]
+    assert p["keywords"] == ["效果", "方法"]
+    assert len(p["refs"]) == 2 and p["refs"][0]["title"] == "抗菌机理研究"
+    assert p["refs"][0]["authors"] == ["王攀", "田露"]
+
+
+def test_garbled_font_pdf_rejected():
+    text = "!" * 80 + "\n" + "".join('!"#$%&' for _ in range(80)) + "\n0123456789ABCDEF\nReferences\n"
+    with pytest.raises(ValueError, match="文字层编码异常"):
+        LocalFallback.parse(_make_pdf_pages([text]))
+
+
+def test_deepseek_ref_cleaning_and_hallucination_guard(monkeypatch):
+    import json
+
+    from backend.analysis import clean_references_deepseek
+
+    def handler(req):
+        body = json.loads(req.content)
+        assert body["response_format"] == {"type": "json_object"}
+        items = [
+            dict(i=1, title="U-Net: Convolutional networks for biomedical image segmentation",
+                 authors=["Ronneberger", "Fischer"], year=2015),
+            dict(i=2, title="Hallucinated nonexistent paper title",
+                 authors=["Ghost"], year=1999),
+        ]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps({"items": items})}}]},
+        )
+
+    original = httpx.AsyncClient
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(handler)),
+    )
+    refs = [
+        dict(raw="Ronneberger O. U-Net: Convolutional networks for biomedical image segmentation. 2015.", title="bad1"),
+        dict(raw="Jane Doe. A real paper about graphs and networks. 2021.", title="A real paper about graphs and networks", year=2021),
+    ]
+    failures = asyncio.run(clean_references_deepseek(refs))
+    assert failures == 0
+    assert refs[0]["title"] == "U-Net: Convolutional networks for biomedical image segmentation"
+    assert refs[0]["year"] == 2015 and refs[0]["authors"] == ["Ronneberger", "Fischer"]
+    # 幻觉题名与不在原文中的年份、作者均不采纳
+    assert refs[1]["title"] == "A real paper about graphs and networks"
+    assert refs[1]["year"] == 2021 and "authors" not in refs[1]
+
+
+def test_deepseek_ref_cleaning_failure_keeps_local(monkeypatch):
+    from backend.analysis import clean_references_deepseek
+
+    original = httpx.AsyncClient
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(lambda req: httpx.Response(500))),
+    )
+    refs = [dict(raw="Jane Doe. A real paper about graphs. 2021.", title="A real paper about graphs", year=2021)]
+    assert asyncio.run(clean_references_deepseek(refs)) == 1
+    assert refs[0]["title"] == "A real paper about graphs"

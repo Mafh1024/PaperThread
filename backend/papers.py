@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import Counter
 from difflib import SequenceMatcher
 
 import pymupdf
@@ -11,6 +12,7 @@ ARX = r"(?:[a-z-]+(?:\.[a-z]+)?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?"
 
 
 def norm(s):
+    s = (s or "").replace("×", "x")
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s).casefold())
 
 
@@ -48,15 +50,48 @@ def surname_key(name):
                         if not unicodedata.combining(c)))
 
 
+def author_key_parts(name):
+    """返回 (姓氏规范化, 名首字母小写)。兼容 'R. Girshick'、'Ronneberger O'、'John Doe' 与中文姓名。"""
+    forms = _author_forms(name)
+    return forms[0] if forms else ("", "")
+
+
+def _author_forms(name):
+    """候选 (姓, 名首字母) 列表。兼容中文拼音书目的「姓 名」与外部源「名 姓」两种顺序。"""
+    name = (name or "").strip()
+    if not name:
+        return [("", "")]
+    if re.search(r"[\u4e00-\u9fff]", name):
+        return [(surname_key(name), "")]
+    words = [w for w in name.replace(".", " ").split() if w]
+    if not words:
+        return [("", "")]
+    # 末尾全为单字母缩写时为「姓 名首字母」格式，如 Ronneberger O、Liu X J。
+    if len(words) > 1 and all(len(w) == 1 and w.isalpha() for w in words[1:]):
+        return [(surname_key(words[0]), words[1][0].casefold())]
+    initial = words[0][0].casefold() if len(words) > 1 and words[0][0].isalpha() else ""
+    forms = [(surname_key(words[-1]), initial)]
+    # 首词为完整姓氏（如拼音 Ren Hui）时，补充倒置解释；交换后仍核对对应的名首字母。
+    if len(words) == 2 and len(words[0]) > 1 and words[0][0].isalpha():
+        forms.append((surname_key(words[0]), words[1][0].casefold()))
+    return forms
+
+
+def _ref_author(ref):
+    authors = ref.get("authors")
+    if authors and isinstance(authors[0], str) and authors[0].strip() and len(authors[0]) <= 80:
+        return authors[0].strip()
+    raw = ref.get("raw", "")
+    lead = re.split(r"[,，]| and | & |\bet al\b", raw, maxsplit=1)[0]
+    return re.split(r"(?<!\b[A-Z])\.\s+(?=[A-Z])", lead)[0]
+
+
 def select_reference(ref, candidates):
     """书目候选必须同时核对题名、首作者、年份。歧义留给用户核对。"""
-    raw = ref["raw"]
     title = norm(ref["title"])
     # 避免把标题前缀或文末出现的另一篇论文当作本条题名。
     first_part = norm(ref["title"].split(". ", 1)[0])
-    lead = re.split(r",| and | & |\bet al\b", raw, maxsplit=1)[0]
-    lead = re.split(r"(?<!\b[A-Z])\.\s+(?=[A-Z])", lead)[0]
-    words = lead.split()
+    ref_forms = [f for f in _author_forms(_ref_author(ref)) if f[0]]
     ranked = []
     for row in candidates:
         shared = [k for k in ("doi", "arxiv", "openalex", "s2") if ref.get(k) and row.get(k)]
@@ -66,10 +101,12 @@ def select_reference(ref, candidates):
         authors = row.get("authors")
         if not name or not authors or not authors[0].strip() or not row.get("year") or not ref.get("year"):
             continue
-        surname = surname_key(authors[0].split()[-1])
-        if not words or not surname or surname != surname_key(words[-1]):
-            continue
-        if len(words) > 1 and len(authors[0].split()) > 1 and norm(words[0])[:1] != norm(authors[0])[:1]:
+        cand_forms = [f for f in _author_forms(authors[0]) if f[0]]
+        if not any(
+            rs == cs and (not ri or not ci or ri == ci)
+            for rs, ri in ref_forms
+            for cs, ci in cand_forms
+        ):
             continue
         gap = abs(row["year"] - ref["year"])
         exact = name == title or (len(name) >= 15 and name == first_part)
@@ -154,30 +191,109 @@ def level(p):
     return "abstract_only" if p.get("abstract") else "metadata_only"
 
 
+DOCTYPE = r"\[\s*(?:J|M|C|D|R|P|N|S|A|Z|PP|J/OL|C/OL|M/OL|EB/OL|DB/OL|CP/OL)\s*\]"
+
+
+def join_chinese(text):
+    return re.sub(r"(?<=[\u4e00-\u9fff，。；、：])\s+(?=[\u4e00-\u9fff])", "", " ".join(text.split()))
+
+
+def _looks_like_authors(prefix):
+    p = prefix.strip()
+    if not p or len(p) > 180 or "http" in p.lower():
+        return False
+    p = re.sub(r"(?:,?\s*(?:et al\.?|等))$", "", p, flags=re.I).strip()
+    segs = [s.strip() for s in re.split(r"[,，、;；]|\s+and\s+|\s*&\s*", p) if s.strip()]
+    if not segs or len(segs) > 12:
+        return False
+    for seg in segs:
+        words = seg.split()
+        if re.search(r"[\u4e00-\u9fff]", seg):
+            if len(words) > 2 or not re.fullmatch(r"[\u4e00-\u9fff\s·]{2,30}", seg):
+                return False
+            continue
+        if len(words) > 5 or not all(re.fullmatch(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*\.?", w) for w in words):
+            return False
+        if any(w.strip(".").lower() in ("of", "the", "for", "in", "on", "with") for w in words):
+            return False
+        if not any(len(w.strip(".")) >= 2 for w in words):
+            return False
+        last_word = words[-1].lower().strip(".")
+        if len(last_word) >= 2 and last_word in ("the", "of", "for", "on", "in", "with", "an", "and", "to"):
+            return False
+    return True
+
+
+def _parse_authors(auth_str):
+    s = re.sub(r"(?:,?\s*(?:et al\.?|等))$", "", auth_str.strip(), flags=re.I)
+    items = [x.strip() for x in re.split(r"[,，、;；]\s*|\s+and\s+|\s*&\s*", s) if x.strip()]
+    return [x for x in items if len(x) <= 60][:15]
+
+
+def _clean_title(t):
+    t = re.sub(DOCTYPE, "", t).strip().strip("“”\"'‘’ \t")
+    t = join_chinese(t) if re.search(r"[\u4e00-\u9fff]", t) else " ".join(t.split())
+    return t.strip(" .,;:，。；：")
+
+
 def reference(raw, n):
+    raw = unicodedata.normalize("NFKC", raw)
     raw = " ".join(re.sub(r"(?<=\w)-\s*\n(?=[a-z])", "", raw).split())
-    years = re.findall(r"(?<![\d:–-])(?:19|20)\d{2}(?![\d–-])", raw)
-    author = re.split(r",| and |(?<!\b[A-Z])\.\s+(?=[A-Z])", raw)[0]
-    authors = [author] if len(author.split()) in (2, 3, 4) or (not n and author) else []
-    parts = re.split(r"\.\s+(?=[A-Z\u4e00-\u9fff])", raw if not n else re.sub(r"\b([A-Z])\. (?=[A-Z])", r"\1 ", raw))
+    # 去掉卷期页码后的回引页码列表（如 2024. 2, 5, 12），避免干扰年份和题名。
+    raw = re.sub(r"(\b(?:19|20)\d{2}\.)\s+\d+(?:,\s*\d+)+\s*$", r"\1", raw)
+    ytext = re.sub(r"\[\s*(?:19|20)\d{2}\s*[-–]\s*\d{1,2}\s*[-–]\s*\d{1,2}\s*\]", " ", raw)
+    ytext = re.sub(ARX, " ", ytext)
+    ytext = re.sub(r"arxiv\s*:\s*[^\s,]+", " ", ytext, flags=re.I)
+    years = re.findall(r"(?<![\d/:–-])((?:19|20)\d{2})(?![\d–-]|\.\d)", ytext)
+    year = int(years[-1]) if years else None
+
+    authors, title = [], ""
     quoted = re.search('[“"](.+?)[”"]', raw)
-    title = (
-        quoted[1]
-        if quoted
-        else next(
-            (x for x in parts[1:] if len(x) > 12 and not x.startswith("In ")), raw
-        )
-    )
-    title = re.split(r"[?!] In |\. (?:arXiv|CoRR)", title)[0]
-    # 姓氏在前的会议格式，以及 Fast R-CNN 等短题名。
-    if not quoted and ".: " in raw:
-        title = raw.split(".: ", 1)[1].split(". In:")[0].split(". In ")[0]
-    elif not quoted and len(parts) > 2 and parts[2].startswith("In ") and len(parts[1]) >= 5:
-        title = parts[1]
+    if quoted and len(quoted[1]) >= 5:
+        title = _clean_title(quoted[1])
+        authors = _parse_authors(raw[: quoted.start()]) if _looks_like_authors(raw[: quoted.start()]) else []
+    else:
+        tag = re.search(DOCTYPE, raw)
+        region = raw[: tag.start()] if tag else raw
+        cut = None
+        for m in re.finditer(r"\.", region):
+            prefix = region[: m.start()]
+            if _looks_like_authors(prefix):
+                cut = m.end()
+                authors = _parse_authors(prefix)
+                break
+        if tag:
+            rest = region[cut:].strip() if cut is not None else region.strip()
+            title = _clean_title(rest)
+        else:
+            rest = region[cut:].strip() if cut is not None else ""
+            comma_rest = None
+            if not rest or re.match(r"^[^,\s.]{2,},\s+", rest):
+                # APS/数学信件格式：Authors, Title, Journal Vol, Page (Year)。
+                # 取前 180 字符内最右的合法作者列表逗号边界，兼容逗号分隔的多作者。
+                bounds = [
+                    m for m in re.finditer(r",\s+", raw[:180])
+                    if len(raw[: m.start()]) <= 170 and _looks_like_authors(raw[: m.start()])
+                ]
+                if bounds:
+                    end = bounds[-1].end()
+                    authors = _parse_authors(raw[: bounds[-1].start()])
+                    comma_rest = raw[end:]
+            if comma_rest:
+                m_end = re.search(
+                    r",\s+(?:[A-Z][A-Za-z. ]{1,45}?\s+\d+(?:\([^)]*\))?(?:,\s*[\d-]+)?\s*\(\d{4}\)|\(?\s*(?:19|20)\d{2}\b\s*\)?|arXiv\b|CoRR\b|https?://)",
+                    comma_rest,
+                )
+                title = _clean_title(comma_rest[: m_end.start()] if m_end else comma_rest)
+            else:
+                m_end = re.search(r"\.\s+(?=In\b|arXiv\b|CoRR\b|(?:19|20)\d{2}\b)", rest)
+                title = _clean_title(rest[: m_end.start()] if m_end else rest)
+                if len(title) < 5:
+                    title = _clean_title(raw[:160])
     return dict(
         title=title,
         raw=raw,
-        year=int(years[-1]) if years else None,
+        year=year,
         authors=authors,
         numbers=[n] if n else [],
         sources=["bibliography"],
@@ -185,13 +301,23 @@ def reference(raw, n):
     )
 
 
+def _raw_surname(name):
+    name = (name or "").strip()
+    if re.search(r"[\u4e00-\u9fff]", name):
+        return name
+    words = [w for w in name.replace(".", " ").split() if w]
+    if len(words) > 1 and all(len(w) == 1 and w.isalpha() for w in words[1:]):
+        return words[0]
+    return words[-1] if words else ""
+
+
 def contexts(p, ref):
     nums = set(ref.get("numbers", []))
-    author = (ref.get("authors") or [ref.get("raw", "").split(",")[0]])[0].split()
-    surname = author[-1] if author else ""
+    surname = _raw_surname(_ref_author(ref))
     hits = []
     for c in p.get("chunks", []):
-        for m in re.finditer(r"\[([0-9, –\-]+)\]", c["text"]):
+        text = unicodedata.normalize("NFKC", c["text"])
+        for m in re.finditer(r"\[([0-9, –\-]+)\]", text):
             if any(
                 int(x) <= n <= int(y or x)
                 for x, y in re.findall(r"(\d+)(?:\s*[-–]\s*(\d+))?", m[1])
@@ -201,32 +327,44 @@ def contexts(p, ref):
                     dict(
                         page=c["page"],
                         section=c["section"],
-                        text=c["text"][max(0, m.start() - 130) : m.end() + 130],
+                        text=text[max(0, m.start() - 130) : m.end() + 130],
                     )
                 )
-        if surname and ref.get("year"):
-            for m in re.finditer(
-                r"\b" + re.escape(surname) + r"\b.{0,35}?" + str(ref["year"]),
-                c["text"],
-                re.I,
-            ):
+        if surname and ref.get("year") and surname_key(surname):
+            # 西文姓氏按词边界匹配，中文姓名直接匹配；允许中间出现 et al./等/逗号。
+            pattern = (
+                re.escape(surname) + r"(?:等|\s+et\s+al\.?)?\W{0,8}?" + str(ref["year"])
+                if re.search(r"[\u4e00-\u9fff]", surname)
+                else r"\b" + re.escape(surname) + r"\b.{0,35}?" + str(ref["year"])
+            )
+            for m in re.finditer(pattern, text, re.I):
                 hits.append(
                     dict(
                         page=c["page"],
                         section=c["section"],
-                        text=c["text"][max(0, m.start() - 100) : m.end() + 100],
+                        text=text[max(0, m.start() - 100) : m.end() + 100],
                     )
                 )
     return hits
 
 
 def bibliography_start(text):
-    heading = re.search(
-        r"(?im)^\s*(?:\d+\.?\s*)?(?:references|bibliography|参\s*考\s*文\s*献)\s*[:：]?\s*$",
-        text,
+    heading = re.compile(
+        r"(?im)^[ \t]*(?:\d+\.?\s*)?[【\[]?\s*(?:references|bibliography|参\s*考\s*文\s*献)\s*[】\]]?\s*[:：]?(?:\s*（续）)?[ \t]*$"
     )
-    if heading:
-        return heading.start(), heading.end()
+    for m in heading.finditer(text):
+        win = text[m.end() : m.end() + 5000]
+        rows = [r.strip() for r in win.splitlines() if r.strip()][:20]
+        if not rows:
+            continue
+        # 目录页里的 References 条目后紧跟页码或点引线，排除这类误命中。
+        if "...." in " ".join(rows[:5]) or re.fullmatch(r"\d{1,4}", rows[0]):
+            continue
+        nums = [int(x) for x in re.findall(r"(?m)^[ \t]*\[(\d+)\]", win[:3000])]
+        yrs = sum(1 for r in rows[:12] if re.search(r"(?:19|20)\d{2}", r))
+        labels = re.findall(r"(?m)^[ \t]*\[([^\W\d_][\w+]{1,9}\d{2}[a-z]?)\]", win)
+        if (nums and nums[0] == 1) or len(labels) >= 3 or (yrs >= 2 and len(rows) >= 3):
+            return m.start(), m.end()
 
     # 借鉴队友的顺序扫描。无标题时要求至少五个连续行首编号，排除正文短引文。
     run = []
@@ -243,8 +381,109 @@ def bibliography_start(text):
     return len(text), len(text)
 
 
-def join_chinese(text):
-    return re.sub(r"(?<=[\u4e00-\u9fff，。；]) +(?=[\u4e00-\u9fff])", "", " ".join(text.split()))
+def _page_blocks(page):
+    """按块返回 (主字号, 含换行文本, bbox)，剔除同坐标重复描边的假粗体 span。"""
+    result = []
+    for b in page.get_text("dict", flags=0)["blocks"]:
+        if b.get("type", 0) != 0:
+            continue
+        lines, recent = [], []
+        for line in b.get("lines", []):
+            if line.get("dir", (1, 0))[0] < 0.5:
+                continue
+            spans = []
+            for s in line["spans"]:
+                if not s["text"].strip():
+                    continue
+                x0, y0 = s["bbox"][0], s["bbox"][1]
+                if any(
+                    abs(x0 - px) < 1.2 and abs(y0 - py) < 1.2 and s["text"] == pt
+                    for pt, px, py in recent[-60:]
+                ):
+                    continue
+                spans.append(s)
+                recent.append((s["text"], x0, y0))
+            if not spans:
+                continue
+            text, prev = "", None
+            for s in spans:
+                if prev is not None and s["bbox"][0] - prev["bbox"][2] > s["size"] * 0.25:
+                    text += " "
+                text += s["text"]
+                prev = s
+            lines.append((text, round(spans[0]["size"], 1)))
+        if lines:
+            size = Counter(sz for _, sz in lines).most_common(1)[0][0]
+            result.append((size, "\n".join(t for t, _ in lines), b["bbox"]))
+    return result
+
+
+def _small_font_abstract(blocks):
+    """无 Abstract/(Dated:) 标记的物理期刊摘要：定位正文前小一号的独立散文块。"""
+    big = [(sz, t) for sz, t, _ in blocks if len(t) >= 150]
+    if not big:
+        return ""
+    body_size = Counter(sz for sz, t in big for _ in range(len(t))).most_common(1)[0][0]
+    for sz, t, _ in blocks:
+        flat = " ".join(t.split())
+        if not (body_size * 0.78 <= sz <= body_size * 0.94 and 150 <= len(flat) <= 4000):
+            continue
+        letters = sum(c.isalpha() for c in flat)
+        inst = re.findall(
+            r"\b(?:University|Department|Institute|School|Academy|College|Laboratory)\b", flat
+        )
+        if letters / max(1, len(flat)) > 0.6 and len(flat.split()) >= 25 and len(inst) < 2:
+            return flat
+    return ""
+
+
+def _extract_abstract(pages, small_abs):
+    for page in pages[:4]:
+        cn = re.search(
+            r"(?:【\s*摘\s*要\s*】|\[\s*摘\s*要\s*\]|摘\s*要)\s*[:：—-]?\s*(.+?)"
+            r"(?=\s*(?:【\s*关\s*键\s*词\s*】|\[\s*关\s*键\s*词\s*\]|关\s*键\s*词\s*[:：]|"
+            r"中图分类号|文献标[志识]码|【\s*引用格式|Abstract\s*[:：.])|$)",
+            page,
+            re.S,
+        )
+        if cn:
+            val = join_chinese(cn[1])
+            if len(val) >= 20:
+                return val
+    p0 = pages[0]
+    en = re.search(
+        r"(?is)\babstract\b\s*[:：.—-]?\s*(.+?)"
+        r"(?=\n\s*(?:keywords?\b|key\s*words\b|pacs\b|【?\s*关\s*键\s*词)"
+        r"|\n\s*(?:1|I)\s*\.\s*\n?\s*(?:introduction|INTRODUCTION)\b"
+        r"|\n\s*1\s+(?:Introduction|INTRODUCTION)\b|\n\s*Introduction\s*(?:[.．–—:-]))",
+        p0,
+    )
+    if en:
+        val = " ".join(en[1].split())
+        if len(val) >= 60:
+            return val
+    dt = re.search(
+        r"\(Dated:[^)]*\)\s*(.+?)(?=\n\s*(?:I|1)\s*\.\s*\n?\s*(?:INTRODUCTION|Introduction)\b|\n\s*Introduction\s*(?:[.．–—:-]))",
+        p0,
+        re.S,
+    )
+    if dt:
+        val = " ".join(dt[1].split())
+        letters = sum(c.isalpha() for c in val)
+        if 80 <= len(val) <= 4000 and letters / len(val) > 0.5:
+            return val
+    return small_abs
+
+
+def _is_garbled(pages):
+    sample = "".join(pages[:2])
+    non_space = [c for c in sample if not c.isspace()]
+    if len(non_space) < 200:
+        return False
+    cjk = sum(1 for c in non_space if "\u4e00" <= c <= "\u9fff")
+    # 自定义字体错码常把汉字映射成 ! " # $ % & ' 区间符号，正常论文该区间占比不足 0.01。
+    odd = sum(1 for c in non_space if c in "!\"#$%&'")
+    return cjk == 0 and odd / len(non_space) > 0.05
 
 
 class LocalFallback:
@@ -254,11 +493,13 @@ class LocalFallback:
             if doc.needs_pass or len(doc) > 300:
                 raise ValueError("PDF 加密或超过 300 页")
             meta = doc.metadata
+            p0_blocks = _page_blocks(doc[0])
+            small_abs = _small_font_abstract(p0_blocks)
             spans = [
                 (s["size"], s["text"].strip())
                 for b in doc[0].get_text("dict", flags=0)["blocks"]
-                for line in b["lines"]
-                if line["dir"][0] > 0.9
+                for line in b.get("lines", [])
+                if line.get("dir", (1, 0))[0] > 0.9
                 for s in line["spans"]
                 if s["text"].strip()
             ]
@@ -269,7 +510,7 @@ class LocalFallback:
                 largest = heading
             pages = []
             for page in doc:
-                text = page.get_text()
+                text = "\n".join(t for _, t, _ in _page_blocks(page) if t)
                 # 书目跨页时，页首整幅插图的标签和图注不属于上一条文献。
                 if pages and re.search(r"“[^”\n]+$", pages[-1].rstrip()) and re.search(r"(?m)^\[\d+\]", pages[-1]):
                     blocks = page.get_text("blocks")
@@ -277,10 +518,13 @@ class LocalFallback:
                         if re.match(r"^(?:Fig\.|Figure)\s+\d+", block[4]) and index >= 5:
                             text = "".join(b[4] for b in blocks[index + 1:])
                             break
-                pages.append(text)
+                pages.append(unicodedata.normalize("NFKC", text))
         text = "\n".join(pages)
         if not text.strip():
             raise ValueError("没有可提取的文字，请上传文字版 PDF")
+        if _is_garbled(pages):
+            raise ValueError("PDF 文字层编码异常（疑似自定义字体编码），请换用文字版 PDF")
+        abstract = _extract_abstract(pages, small_abs)
         body_end, start = bibliography_start(text)
         bib = re.split(
             r"(?m)^[ \t]*(?i:appendix|附录|acknowledgements|end matter)\b"
@@ -299,9 +543,18 @@ class LocalFallback:
         pieces = re.split(r"(?m)^[ \t]*(?:\[(\d+)\]\s*|([1-9]\d{0,2})\.\s+)", bib)
         refs = [
             reference(pieces[i + 2], int(pieces[i] or pieces[i + 1]))
-            for i in range(1, len(pieces), 3)
+            for i in range(1, len(pieces) - 2, 3)
             if pieces[i + 2].strip()
         ]
+        if len(refs) < 3:
+            # 数学期刊常见的字母年份标签编号，如 [Adi26]、[AKO+26]，按无编号条目处理。
+            lp = re.split(r"(?m)^[ \t]*\[([^\W\d_][\w+]{1,9}\d{2}[a-z]?)\]\s*", bib)
+            if len(lp) >= 9:
+                refs = [
+                    reference(re.sub(r"\.\s+\d+(?:,\s*\d+)*\s*$", ".", lp[i + 1]), None)
+                    for i in range(1, len(lp) - 1, 2)
+                    if lp[i + 1].strip()
+                ]
         if not refs and bib.strip():
             # 无编号书目常在条目末尾另起一行写年份，续行也可能以作者名开头。
             rows = re.split(r"\n+(?=[A-Z][\w-]+, [A-Z])", bib.strip())
@@ -344,7 +597,10 @@ class LocalFallback:
         if not chunks:
             raise ValueError("缺少论文正文")
         first = next(x.strip() for x in text.splitlines() if x.strip())
-        kw = re.search(r"(?im)^(?:keywords|关键词)\s*[:：—-]?\s*(.+)", text[:5000])
+        kw = re.search(
+            r"(?im)^\s*[【\[]?\s*(?:keywords|关\s*键\s*词)\s*[】\]]?\s*[:：—-]?\s*(.+)$",
+            text[:8000],
+        )
         authors = [
             x.strip() for x in re.split("[;,，]", meta.get("author") or "") if x.strip()
         ]
@@ -352,35 +608,22 @@ class LocalFallback:
             authors = re.findall(
                 r"^([\w.-]+(?: [\w.-]+){1,3})[∗*†‡]+\s*$", pages[0], re.M
             )
-        inline = re.search(
-            r"(?ims)^\s*(?:摘\s*要|abstract)\s*[:：—-]\s*(.+?)(?=\n\s*(?:关键词|keywords|1[ .]|introduction)|\Z)",
-            pages[0],
-        )
         title = meta.get("title") or largest or first
-        abstract = " ".join(inline[1].split()) if inline else ""
         # 知网网络首发页的最大字号通常是刊名，论文题名和作者在下方字段中。
         if "网络首发" in pages[0]:
             cover = re.search(
-                r"题\s*目\s*[:：](.*?)作\s*者\s*[:：](.*?)(?:DOI|收稿日期|网络首发日期|引用格式)",
+                r"题\s*目\s*[:：]\s*(.*?)\s*作\s*者\s*[:：]\s*(.*?)(?:DOI|收稿日期|网络首发日期|引用格式)",
                 pages[0], re.S,
             )
             if cover:
                 title = join_chinese(cover[1])
-                authors = re.split(r"[,，、;；]\s*", join_chinese(cover[2]))
-        for page in pages[:6]:
-            cn = re.search(
-                r"(?:\[\s*摘\s*要\s*\]|摘\s*要\s*[:：])(.+?)"
-                r"(?=\[?关\s*键\s*词|中图分类号|文献标[志识]码|Abstract\s*[:：])",
-                page, re.S,
-            )
-            if cn:
-                abstract = join_chinese(cn[1])
-                break
+                authors = [a for a in re.split(r"[,，、;；]\s*", join_chinese(cover[2])) if a]
+        keywords = [x.strip() for x in re.split(r"[,;，；、]", kw[1]) if x.strip()][:12] if kw else []
         return dict(
             abstract=abstract,
             title=title,
             authors=authors,
-            keywords=re.split("[,;，；]", kw[1]) if kw else [],
+            keywords=keywords,
             chunks=chunks,
             refs=refs,
             bibliography=bib,

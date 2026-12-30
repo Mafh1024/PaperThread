@@ -71,6 +71,7 @@ npm run dev -- --port 5186
 - `NEO4J_URI`、`NEO4J_USER`、`NEO4J_PASSWORD` 启用 NetworkX 到 Neo4j 的同步。PTNode 按 job 和 id 隔离，layer 区分三层。引用、撰写、主题、合作、共现关系按任务合并，合作及共现用固定方向只存一次。同步失败仍可读取本次图谱。
 - `S2_KEY` 和 `OPENALEX_KEY` 可配置检索凭据。联网时向 arXiv、Semantic Scholar、OpenAlex 和 Crossref 发送检索词或标识符。手动附加链接只保存，不请求。仅下载允许列表中的 HTTPS 开放 PDF，不追踪跳转。付费或受限来源请手动上传有权使用的文件。
 - 默认用原句摘录和相邻引用定位贡献。配置 `LLM_URL`（完整 Chat Completions 地址）、`LLM_MODEL` 和 `LLM_KEY` 后，联网分析会把最多 5 条目标摘录和 8 张参考卡片（含引用上下文）交给模型比较，不发送整篇或其他文献。模型失败保留原句。
+- `DEEPSEEK_API_KEY` 可写在环境变量或仓库根目录的 `.env`（已被 Git 忽略）中，可选 `DEEPSEEK_MODEL`（默认 `deepseek-chat`）和 `DEEPSEEK_URL`（默认 `https://api.deepseek.com/chat/completions`）。联网分析时，对缺少 DOI/arXiv 的 PDF 原文书目（最多 150 条，每批 25 条）批量清洗题名、作者和年份，结果缓存 7 天。清洗字段须能在原文核实才采纳，外部题录仍由 OpenAlex、Crossref、arXiv 核验；模型请求失败时沿用本地解析字段。
 
 ## API 与统计范围
 

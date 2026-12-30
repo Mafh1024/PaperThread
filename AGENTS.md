@@ -21,7 +21,7 @@
 
 ## 当前进度
 
-核对日期为 2026-12-29。
+核对日期为 2026-12-30。
 
 - **工作区**。此目录就是源码仓库，GitHub 仓库 Mafh1024/PaperThread 的默认分支为 main。仓库内 AGENTS.md 与协作.md 供双方及 AI 使用。
 - **桌面版**。Mac 与 Windows 共用 Electron、Vue 3 和 FastAPI。首次 npm ci 后运行 npm run desktop:setup 创建桌面 PaperThread，双击或 npm run desktop:dev 启动源码版。npm run desktop:pack 在当前系统打包，输出 release。Mac 已实测桌面启动、Vue 热更新、Python 重载后接口、退出清理、样本检索和独立应用。Windows GitHub Actions 运行 52536684725 已通过快捷方式启动、窗口识别、API 和 EXE 构建，对应远端 8ca6f4f，未含本轮本地修改。可在 Actions 手动运行 Windows desktop。
@@ -29,10 +29,10 @@
 - **已实现**。Vue 3 + kgstrata + Three.js 三层图谱，上层关键词、中层论文、下层作者。独立样本入口读取 `public/papers.json`，来自本机 PaperThread MySQL 副本的 OpenAlex 样本，共 9,600 篇、144,643 条样本内引用。按需用 `scripts/export.py` 更新，详见 README。
 - **已验证**。在 PaperThread 目录执行 `npm ci` 安装依赖后可用 `npm run dev -- --port 5186` 启动。本次通过 `npm run build`，检查了样本关系去重。Edge 验证三层显示、节点详情、切换中心和窄屏布局。左上可单独查看关键词、论文或作者层，右上可重置视角、旋转和全屏。Edge 已验证单层切换、恢复全部、全屏进出及中英文和亮暗主题切换，刷新后保留语言与主题。搜索 RoBERTa: 后确认右侧“引用 → BERT”。
 - **阅读与分析**。左侧「文献搜索」支持自动识别、单篇和主题检索，上传 PDF 显示传输进度和分析阶段，顶部「检索设置」提供联网开关和链接，侧栏可打开知识图谱。支持标题、DOI、arXiv、Semantic Scholar、OpenAlex ID 和领域问题检索。综合结果按相关性和被引量排序，支持来源、年份和开放 PDF 筛选。单篇页展示题录、原文摘要、可下载的 PDF 和默认 10 条可展开的参考文献，右上角「知识图谱」进入 3D 分层视图，FastAPI 异步任务整合 arXiv、Semantic Scholar、OpenAlex、Crossref，PyMuPDF 提取书目和引用语境。默认深析 6 篇，贡献摘录、证据等级、分析卡片和 Markdown 可经后端报告接口获取。论文详情页以参考文献列表收尾。连续编号书目优先，外部未匹配候选单独保留。可用 `?job=任务ID` 恢复论文详情。Edge 实测 Attention Is All You Need 的参考文献从 10 条展开至 40 条再收起，可进入本次三层图谱并返回论文详情。
-- **启动和验证**。PaperThread 下首次执行 `uv venv --python 3.13` 和 `uv pip install -r requirements.txt`，运行 `.venv/bin/python -m uvicorn backend.api:app --port 8196` 并启动上述 Vite 服务。默认 SQLite，可配置 MySQL、Neo4j 和模型，见 README。`.venv/bin/python -m pytest -q` 通过 18 项，前端构建通过。Edge 实测 1706.03762 上传、手动链接、报告恢复、40 条引用图谱与样本入口。Edge 复测深度学习检索、排序、375px 上传、10 条展开到 40 条及图谱，开放 PDF 下载与原文件一致。隔离 MySQL 已验证写入和读取，Neo4j 同一任务写入两次与 NetworkX 计数一致，测试实例已停止。
+- **启动和验证**。PaperThread 下首次执行 `uv venv --python 3.13` 和 `uv pip install -r requirements.txt`，运行 `.venv/bin/python -m uvicorn backend.api:app --port 8196` 并启动上述 Vite 服务。默认 SQLite，可配置 MySQL、Neo4j 和模型，见 README。`.venv/bin/python -m pytest -q` Mac 此前通过 18 项，Windows 本轮通过 26 项；前端构建在 Mac 此前通过，Windows 本轮未重跑前端构建。Edge 实测 1706.03762 上传、手动链接、报告恢复、40 条引用图谱与样本入口。Edge 复测深度学习检索、排序、375px 上传、10 条展开到 40 条及图谱，开放 PDF 下载与原文件一致。隔离 MySQL 已验证写入和读取，Neo4j 同一任务写入两次与 NetworkX 计数一致，测试实例已停止。
 - **本地新版**。侧栏仅上传 PDF、文献搜索、知识图谱、我的阅读。阅读记录按任务保存到本地数据库。已缓存的检索结果和已解析的上传文件可在后台补全前显示，通过 ?job=任务ID 恢复。Edge 模拟延迟后失败，刷新保留已有题录和书目。Mac 开发版与新打包应用通过重开、离线上传、图谱、检索和排队时打开阅读记录，开发版 Vue 热更新通过。Mac 原安装版已通过「工作目录」关联本地仓库，重启后核对窗口四项导航和 /api/reading 返回 200，未替换应用。
-- **文献解析**。PyMuPDF 提取文本，项目规则处理跨页图注、中文封面、编号和无编号书目。OpenAlex、Crossref 和 arXiv 最多取 5 个题名候选，校验首作者、题名、年份和标识冲突。多源补摘要，重点全文核对首页。部分结果可重新请求缺失资料。六篇同源响应回放核验 209 条，匹配通过 194，摘要 175，重点全文 23/36。Mac 已检查阅读空页及搜索，Edge 隔离测试通过重试、恢复和图谱。
-- **下一步**。Windows 新版安装与开发操作、安装版关联源码热更新需实机确认。继续核对不同出版版本、无标题书目和扫描件，真实模型调用与知网机构登录待验。
+- **文献解析**。PyMuPDF 提取文本时按坐标去重假粗体重复 span 并做 NFKC 规范化；支持无冒号/句点 Abstract、APS 小字号摘要、知网封面与【摘要】/［1］全角格式；书目起点排除目录页 References 误命中，支持 [Adi26] 类字母标签书目；乱码字体 PDF 明确提示文字层编码异常。reference 与候选核对支持 APS 逗号题名、GB/T 7714 类型标识剥离、Ronneberger O 姓前格式和拼音姓名正倒置。配置 DEEPSEEK_API_KEY（环境变量或本地 gitignored .env）后，对缺 DOI/arXiv 的原文书目批量清洗字段（原文核实采纳、7 天缓存、失败回退本地），再由 OpenAlex/Crossref/arXiv 核验；中文题名不空查 arXiv 和 Crossref，补全单次预算放宽至 20 秒。Mac 六篇同源回放此前为 209 条中匹配 194、摘要 175、重点全文 23/36（本轮规则改动后 Mac 回放未重跑）。Windows 用 20 篇桌面测试 PDF 实测：11/11 英文 PDF 本地摘要非空，APS 论文 38 条书目外部匹配 37 条（30 条摘要），中文期刊英文书目 21 条匹配 20 条（16 条摘要），《中药熏蒸》本地抽出 27 条、去重后 26 条书目并恢复 1047 字摘要（纯中文国内期刊多未被 OpenAlex/Crossref 收录，保留本地条目并由前端提供题名检索链接）。
+- **下一步**。Windows 桌面启动（npm ci、desktop:setup）与源码关联热更新、DeepSeek 清洗在桌面 UI 的端到端确认，以及 Mac 合并后复跑六篇同源回放。继续核对不同出版版本、无标题书目、扫描件和纯中文国内期刊的外部覆盖；`reduce_model` 的 LLM_URL 贡献归纳真实模型调用与知网机构登录仍待验。
 
 ## 已确认的产品方向与后续规划
 
