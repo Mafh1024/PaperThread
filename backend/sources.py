@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 import httpx
 
-from .papers import LocalFallback, identifiers
+from .papers import LocalFallback, identifiers, select_reference, norm
 from .store import key, read, save
 
 # Only published API endpoints and vetted OA hosts. Never fetch user links.
@@ -31,10 +31,11 @@ class Fetch:
         self.client = client
         self.locks = {}
         self.next = {}
+        self.backoff = {}
 
     async def get(self, url, params=None, headers=None, pdf=False):
         host = urlsplit(url).hostname
-        cache = key([url, params, "parser5"] if pdf else [url, params])
+        cache = key([url, params, "parser6"] if pdf else [url, params])
         async with self.locks.setdefault(host, asyncio.Lock()):
             if (v := read("pdf" if pdf else "response", cache, 86400)) is not None:
                 return v
@@ -51,9 +52,17 @@ class Fetch:
                     async with self.client.stream(
                         "GET", url, params=params, headers=headers
                     ) as r:
-                        if r.status_code in (429, 500, 502, 503, 504) and not attempt:
-                            await asyncio.sleep(1)
-                            continue
+                        if r.status_code in (429, 500, 502, 503, 504):
+                            delay = min(30, self.backoff.get(host, 0.5) * 2)
+                            self.backoff[host] = delay
+                            retry = r.headers.get("Retry-After", "")
+                            if retry.isdigit():
+                                delay = max(delay, int(retry))
+                            self.next[host] = max(self.next[host], time.monotonic() + delay)
+                            if not attempt:
+                                continue
+                        else:
+                            self.backoff.pop(host, None)
                         r.raise_for_status()
                         data = bytearray()
                         async for block in r.aiter_bytes():
@@ -90,10 +99,14 @@ class ArxivClient:
             if p.get("arxiv")
             else {"search_query": 'ti:"' + p["title"] + '"', "max_results": 1}
         )
-        e = ElementTree.fromstring(
+        if p.get("raw") and not p.get("arxiv"):
+            params["max_results"] = 5
+        entries = ElementTree.fromstring(
             await f.get("https://export.arxiv.org/api/query", params)
-        ).find("{*}entry")
-        return self.entry(e)
+        ).findall("{*}entry")
+        if params.get("max_results") == 5:
+            return select_reference(p, [self.entry(e) for e in entries if e.findtext("{*}title") != "Error"])
+        return self.entry(entries[0] if entries else None)
 
     @staticmethod
     def entry(e):
@@ -187,7 +200,10 @@ def alex(d):
         affiliations=authors,
         keywords=[x["display_name"] for x in d.get("keywords") or []],
         edges=[x.split("/")[-1] for x in d.get("referenced_works") or []],
-        oa=[(d.get("best_oa_location") or {}).get("pdf_url") or ""],
+        oa=list(dict.fromkeys(
+            loc["pdf_url"] for loc in [d.get("best_oa_location"), *(d.get("locations") or [])]
+            if loc and loc.get("pdf_url")
+        )),
         urls=[d["id"]],
         sources=["OpenAlex"],
         **identifiers(d.get("doi") or ""),
@@ -209,8 +225,10 @@ class OpenAlexClient:
         d = await self.request(
             f,
             "/" + id if id else "",
-            {} if id else {"search": p["title"], "per_page": 1},
+            {} if id else {"search": p["title"], "per_page": 5 if p.get("raw") else 1},
         )
+        if not id and p.get("raw"):
+            return select_reference(p, [alex(row) for row in d["results"]])
         return alex(d if id else d["results"][0])
 
     async def batch(self, f, ids):
@@ -227,21 +245,27 @@ class CrossRefClient:
             await f.json(
                 "https://api.crossref.org/works"
                 + ("/" + quote(doi, safe="") if doi else ""),
-                {} if doi else {"query.bibliographic": p["title"], "rows": 1},
+                {} if doi else {"query.bibliographic": p["title"], "rows": 5 if p.get("raw") else 1},
             )
         )["message"]
         if not doi:
+            if p.get("raw"):
+                return select_reference(p, [self.record(x) for x in d["items"] if x.get("title") and x.get("DOI")])
             d = next((item for item in d["items"] if item.get("title")), {})
+        return self.record(d)
+
+    @staticmethod
+    def record(d):
         if not d.get("title"):
             raise ValueError("Crossref 未返回有标题的书目")
         return dict(
             title=d["title"][0],
-            year=d["issued"]["date-parts"][0][0],
+            year=(d.get("issued", {}).get("date-parts") or [[None]])[0][0],
             authors=[
                 " ".join([a.get("given", ""), a.get("family", "")]).strip()
                 for a in d.get("author", [])
             ],
-            urls=[d["URL"]],
+            urls=[d.get("URL") or "https://doi.org/" + d["DOI"]],
             sources=["Crossref"],
             **identifiers(d["DOI"]),
         )
@@ -261,6 +285,13 @@ async def full(f, p):
             continue
         try:
             doc = await f.get(url, pdf=True)
+            if p.get("raw"):
+                heading = doc["title"] + " " + " ".join(
+                    c["text"] for c in doc["chunks"] if c["page"] == 1
+                )
+                if norm(p["title"]) not in norm(heading):
+                    errors.append("全文首页未核实题名")
+                    continue
             for k in ("chunks", "bibliography", "refs", "authors", "keywords"):
                 if not p.get(k):
                     p[k] = doc.get(k, [])

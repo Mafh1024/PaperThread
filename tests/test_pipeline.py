@@ -338,3 +338,104 @@ def test_crossref_grant_without_title():
                 await CrossRefClient().lookup(Fetch(client), {"title": "Fast dropout training"})
 
     asyncio.run(run())
+
+
+def test_reference_candidates_reject_false_positives():
+    from backend.papers import reference, select_reference
+
+    ref = reference("R. Girshick. Fast R-CNN. In ICCV, 2015.", 2)
+    assert ref["title"] == "Fast R-CNN"
+    good = dict(title="Fast R-CNN", authors=["Ross Girshick"], year=2015, doi="10.1111/a")
+    wrong = [
+        dict(good, authors=["A. Virasova"]),
+        dict(good, authors=["John Girshick"]),
+        dict(good, title="Faster R-CNN"),
+        dict(good, title="Erratum: Fast R-CNN"),
+        dict(good, year=2021),
+    ]
+    assert select_reference(ref, wrong) is None
+    assert select_reference(ref, wrong + [good]) == good
+    assert select_reference(ref, [good, dict(good, doi="10.1111/b")]) is None
+    assert select_reference(dict(ref, doi="10.1111/b"), [good]) is None
+    title = "A numerical investigation of model 23 performance"
+    long = dict(ref, title=title)
+    assert select_reference(long, [dict(good, title=title, year=2014)])
+    assert not select_reference(long, [dict(good, title=title.replace("23", "24"))])
+
+
+def test_crossref_uses_second_candidate():
+    from backend.papers import reference
+
+    def handler(request):
+        assert request.url.params["rows"] == "5"
+        rows = [
+            dict(title=["Fast R-CNN"], issued={"date-parts": [[2015]]},
+                 author=[{"given": "Ross", "family": author}], DOI="10.1234/" + author)
+            for author in ["Smith", "Girshick"]
+        ]
+        return httpx.Response(200, json={"message": {"items": rows}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            ref = reference("R. Girshick. Fast R-CNN. In ICCV, 2015.", 2)
+            row = await CrossRefClient().lookup(Fetch(client), ref)
+            assert row["doi"] == "10.1234/girshick"
+
+    asyncio.run(run())
+
+
+def test_retry_retains_original_and_complete_records(monkeypatch):
+    async def no_network(*args, **kwargs):
+        pytest.fail("完整条目不应重新下载")
+
+    monkeypatch.setattr(Fetch, "get", no_network)
+    with TestClient(api.app) as client:
+        parsed = LocalFallback.parse(pdf())
+        refs = parsed.pop("refs")
+        for r in refs:
+            r.update(abstract="Available", chunks=parsed["chunks"])
+        store.save("parsed", "old", dict(root=parsed, refs=refs))
+        store.save("job", "old", dict(status="partial"))
+        store.save("report", "old", dict(cards=[{}]))
+        response = client.post("/api/jobs/old/retry")
+        assert response.status_code == 202
+        url = "/api/jobs/" + response.json()["id"]
+        for _ in range(100):
+            if client.get(url).json()["status"] == "done":
+                break
+            time.sleep(0.02)
+        assert len(client.get(url + "/report").json()["cards"]) == 1
+        assert client.get("/api/jobs/old").json()["status"] == "partial"
+        assert client.post(url + "/retry").status_code == 409
+
+
+def test_wrong_fulltext_is_skipped():
+    class Documents:
+        async def get(self, url, pdf):
+            title = "Other article" if "wrong" in url else "Correct paper"
+            return dict(title=title, chunks=[dict(page=1, text=title)])
+
+    paper = dict(title="Correct paper", raw="A. Doe. Correct paper. 2024.",
+                 oa=["https://arxiv.org/pdf/wrong", "https://arxiv.org/pdf/right"])
+    asyncio.run(full(Documents(), paper))
+    assert paper["pdf"].endswith("/right")
+
+
+def test_rate_limit_obeys_retry_after(monkeypatch):
+    waits = []
+
+    async def record(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+
+    async def run():
+        responses = iter([httpx.Response(429, headers={"Retry-After": "5"}),
+                          httpx.Response(200, text="available")])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(responses))) as client:
+            fetch = Fetch(client)
+            assert await fetch.get("https://api.crossref.org/works") == "available"
+            assert await fetch.get("https://api.crossref.org/works") == "available"
+            assert len(waits) == 2 and waits[-1] > 4.5
+
+    asyncio.run(run())

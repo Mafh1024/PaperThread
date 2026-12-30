@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 
 import pymupdf
 
@@ -41,13 +42,76 @@ def author_key(name):
     return (norm(words[-1]), words[0][0]) if words else None
 
 
+def surname_key(name):
+    # PDF 可能把重音拆成独立字符，例如 Mont´ufar 与 Montúfar。
+    return norm("".join(c for c in unicodedata.normalize("NFKD", name)
+                        if not unicodedata.combining(c)))
+
+
+def select_reference(ref, candidates):
+    """书目候选必须同时核对题名、首作者、年份。歧义留给用户核对。"""
+    raw = ref["raw"]
+    title = norm(ref["title"])
+    # 避免把标题前缀或文末出现的另一篇论文当作本条题名。
+    first_part = norm(ref["title"].split(". ", 1)[0])
+    lead = re.split(r",| and | & |\bet al\b", raw, maxsplit=1)[0]
+    lead = re.split(r"(?<!\b[A-Z])\.\s+(?=[A-Z])", lead)[0]
+    words = lead.split()
+    ranked = []
+    for row in candidates:
+        shared = [k for k in ("doi", "arxiv", "openalex", "s2") if ref.get(k) and row.get(k)]
+        if any(ref[k] != row[k] for k in shared):
+            continue
+        name = norm(row.get("title") or "")
+        authors = row.get("authors")
+        if not name or not authors or not authors[0].strip() or not row.get("year") or not ref.get("year"):
+            continue
+        surname = surname_key(authors[0].split()[-1])
+        if not words or not surname or surname != surname_key(words[-1]):
+            continue
+        if len(words) > 1 and len(authors[0].split()) > 1 and norm(words[0])[:1] != norm(authors[0])[:1]:
+            continue
+        gap = abs(row["year"] - ref["year"])
+        exact = name == title or (len(name) >= 15 and name == first_part)
+        if not exact and (name.startswith(title) or title.startswith(name)):
+            continue
+        if gap > 1 or (gap and (not exact or len(name) < 18)):
+            continue
+        if not exact:
+            if min(len(title), len(name)) < 25 or re.findall(r"\d+", name) != re.findall(r"\d+", title):
+                continue
+            # 只容许轻微排版差异，禁止把副标题、续篇和勘误当原作。
+            if abs(len(name) - len(title)) > 2 or SequenceMatcher(None, title, name).ratio() < 0.97:
+                continue
+        # 题录年份可能沿用初稿，优先采用出版日期与原文一致的候选。
+        dated = (row.get("date") or "")[:4] == str(ref["year"])
+        ranked.append(((bool(shared), exact, -gap, dated), row))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    score, best = ranked[0]
+    for rank, other in ranked[1:]:
+        if rank != score or same(best, other):
+            continue
+        # 同年同题名且作者顺序一致时，正式出版物优先于预印本。
+        def surnames(p):
+            return [surname_key(a.split()[-1]) for a in p["authors"] if a.strip()]
+
+        if (len(best["authors"]) < 2 or surnames(best) != surnames(other)
+                or bool(best.get("arxiv")) == bool(other.get("arxiv"))):
+            return None
+        if best.get("arxiv"):
+            best = other
+    return best
+
+
 def same(a, b):
-    # A preprint DOI and the venue DOI can point to the same arXiv version.
-    if a.get("arxiv") and a["arxiv"] == b.get("arxiv"):
-        return True
     for key in ("doi", "arxiv", "openalex", "s2"):
         if a.get(key) and b.get(key):
-            return a[key] == b[key]
+            if a[key] != b[key]:
+                return False
+    if any(a.get(k) and b.get(k) for k in ("doi", "arxiv", "openalex", "s2")):
+        return True
     return bool(
         a.get("year")
         and a["year"] == b.get("year")
@@ -67,7 +131,7 @@ def merge(a, b):
         elif k in ("sources", "keywords", "urls", "numbers", "oa", "edges"):
             a[k] = list(dict.fromkeys(a.get(k, []) + v))
         elif v and (
-            not a.get(k) or (k == "title" and a.get("raw") and not b.get("raw"))
+            not a.get(k) or (k == "title" and a.get("raw") and not b.get("raw") and norm(v) in norm(a["raw"]))
         ):
             a[k] = v
     return a
@@ -105,6 +169,11 @@ def reference(raw, n):
         )
     )
     title = re.split(r"[?!] In |\. (?:arXiv|CoRR)", title)[0]
+    # 姓氏在前的会议格式，以及 Fast R-CNN 等短题名。
+    if not quoted and ".: " in raw:
+        title = raw.split(".: ", 1)[1].split(". In:")[0].split(". In ")[0]
+    elif not quoted and len(parts) > 2 and parts[2].startswith("In ") and len(parts[1]) >= 5:
+        title = parts[1]
     return dict(
         title=title,
         raw=raw,
@@ -193,8 +262,22 @@ class LocalFallback:
                 for s in line["spans"]
                 if s["text"].strip()
             ]
-            largest = max(spans, default=(0, ""))[1]
-            pages = [page.get_text() for page in doc]
+            size, largest = max(spans, default=(0, ""))
+            # 合并同一标题中拆开的字形及跨行部分。
+            heading = " ".join(t for h, t in spans if h >= size * 0.97)
+            if size and len(heading) <= 220 and len(largest) < len(heading) and len(largest) > 1:
+                largest = heading
+            pages = []
+            for page in doc:
+                text = page.get_text()
+                # 书目跨页时，页首整幅插图的标签和图注不属于上一条文献。
+                if pages and re.search(r"“[^”\n]+$", pages[-1].rstrip()) and re.search(r"(?m)^\[\d+\]", pages[-1]):
+                    blocks = page.get_text("blocks")
+                    for index, block in enumerate(blocks):
+                        if re.match(r"^(?:Fig\.|Figure)\s+\d+", block[4]) and index >= 5:
+                            text = "".join(b[4] for b in blocks[index + 1:])
+                            break
+                pages.append(text)
         text = "\n".join(pages)
         if not text.strip():
             raise ValueError("没有可提取的文字，请上传文字版 PDF")
@@ -213,7 +296,7 @@ class LocalFallback:
                     r"(?m)^[A-Z][a-z]+ (?:[a-z]+ )*[A-Z][a-z]+ ", bib[last:]
                 )[0]
         # 中文编号后可以直接接作者，裸数字编号要求空白，避免将年份当作编号。
-        pieces = re.split(r"(?m)^[ \t]*(?:\[(\d+)\]\s*|(\d{1,3})\.\s+)", bib)
+        pieces = re.split(r"(?m)^[ \t]*(?:\[(\d+)\]\s*|([1-9]\d{0,2})\.\s+)", bib)
         refs = [
             reference(pieces[i + 2], int(pieces[i] or pieces[i + 1]))
             for i in range(1, len(pieces), 3)

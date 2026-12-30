@@ -5,7 +5,6 @@ import {
   Search,
   Plus,
   ArrowLeft,
-  Database,
   SlidersHorizontal,
   ArrowRight,
   Network,
@@ -13,11 +12,10 @@ import {
   LoaderCircle,
   ExternalLink,
 } from '@lucide/vue'
-import Library from './Library.vue'
 import Results from './Results.vue'
 import Graph from './App.vue'
 
-const shelf = ref(location.search ? '文献搜索' : '样本文献')
+const shelf = ref('文献搜索')
 const recent = ref([])
 const ready = ref(false)
 async function navigate(name) {
@@ -31,14 +29,6 @@ async function navigate(name) {
     }
   }
   window.scrollTo(0, 0)
-}
-function readSample(id) {
-  query.value = id
-  submit()
-}
-function showSample(data) {
-  dataset.value = data
-  view.value = true
 }
 const view = ref(false),
   dataset = shallowRef(),
@@ -243,6 +233,19 @@ async function submit(file) {
     busy.value = false
   }
 }
+async function retryMissing() {
+  const id = job.value
+  ready.value = false
+  try {
+    const next = await api('/' + id + '/retry', { method: 'POST' })
+    if (job.value === id) loadJob(next.id)
+  } catch (e) {
+    if (job.value === id) {
+      ready.value = true
+      error.value = e.message
+    }
+  }
+}
 async function openGraph(sample = false) {
   try {
     dataset.value = sample ? undefined : await api('/' + job.value + '/graph')
@@ -323,16 +326,16 @@ async function openGraph(sample = false) {
         <button v-if="paper || results" aria-label="返回" @click="clearReport">
           <ArrowLeft :size="19" />
         </button>
-        <strong>{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
+        <strong v-if="paper || results || shelf === '文献搜索'">{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
         <button v-if="paper" :disabled="!ready" class="primary" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
-        <small v-else-if="shelf === '样本文献'"
-          ><Database :size="14" /> OpenAlex 样本库</small
-        >
         <button v-if="!paper" title="检索设置" aria-label="检索设置" @click="settings.showModal()"><SlidersHorizontal :size="18" /></button>
       </header>
-      <p v-if="paper && message" class="stage" role="status">{{ message }}</p>
+      <p v-if="paper && message" class="stage" role="status">
+        {{ message }}
+        <button v-if="ready" @click="retryMissing">重新获取缺失资料</button>
+      </p>
       <div v-if="busy" class="loading" role="status">
         <LoaderCircle :size="30" />{{
           percent !== null ? '上传 PDF　' + percent + '%' : message
@@ -392,14 +395,9 @@ async function openGraph(sample = false) {
       </div>
       <div v-else-if="!paper">
         <p v-if="error" role="alert">{{ error }}</p>
-        <nav class="tabs">
-          <button v-for="name in ['我的阅读', '样本文献', '星标文献']" :key="name" :class="{ primary: shelf === name }" @click="navigate(name)">{{ name }}</button>
-        </nav>
-        <div v-if="shelf === '我的阅读'" class="history">
-          <p v-if="!recent.length">上传 PDF 或打开检索结果后，可在这里继续阅读。</p>
+        <div class="history">
           <button v-for="item in recent" :key="item.id" @click="loadJob(item.id)">{{ item.title }}</button>
         </div>
-        <Library v-else :shelf="shelf" @read="readSample" @graph="showSample" />
       </div>
       <article v-else>
         <div class="titleblock">
@@ -769,7 +767,7 @@ nav {
   min-height: 100dvh;
   font-family: system-ui, 'PingFang SC', sans-serif;
 }
-.tabs, .stage, .history { margin: 12px 24px; }
+.stage, .history { margin: 12px 24px; }
 .stage { color: #08776f; font-size: 14px; }
 .history button { display: block; padding: 14px 0; text-align: left; }
 .history button:hover { color: #08776f; }

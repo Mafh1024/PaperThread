@@ -22,7 +22,7 @@
     "electron-builder": "^26.18.0",
     "vite": "^8.4.6"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "main": "desktop/main.cjs",
   "productName": "PaperThread",
   "description": "PaperThread 学术论文辅助阅读与知识脉络梳理工具",

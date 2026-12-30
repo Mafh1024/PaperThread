@@ -10,7 +10,7 @@ import httpx
 import numpy as np
 
 from .graph import evidence, persist, snapshot
-from .papers import LocalFallback, contexts, identifiers, merge, norm, same, unique
+from .papers import LocalFallback, contexts, identifiers, merge, norm, same, select_reference, unique
 from .sources import (
     ArxivClient,
     CrossRefClient,
@@ -243,7 +243,10 @@ async def analyze(job, query, data, links, k, online, progress, f):
         )
         if not row:
             return
-        if not by_id and norm(row["title"]) != norm(p["title"]):
+        if p.get("raw") and not by_id:
+            if not select_reference(p, [row]):
+                return
+        elif not by_id and norm(row["title"]) != norm(p["title"]):
             errors.append(p["title"][:65] + " · 标题匹配失败")
             return
         if any(
@@ -261,7 +264,8 @@ async def analyze(job, query, data, links, k, online, progress, f):
             save("parsed", job, dict(root=root, refs=refs))
             save("reading", job, root["title"])
 
-    if online:
+    retry = preview and not query and not data
+    if online and not retry:
         progress("正在匹配目标论文")
         if root.get("arxiv") or not (
             root.get("openalex") or root.get("doi") or root.get("s2")
@@ -313,30 +317,47 @@ async def analyze(job, query, data, links, k, online, progress, f):
     async def resolve(p):
         if p.get("arxiv"):
             await enrich(p, ArxivClient())
-        elif p.get("doi"):
+        if not p.get("abstract"):
             await enrich(p, OpenAlexClient())
-        elif p.get("raw"):
+        if not p.get("abstract") and not p.get("openalex"):
             await enrich(p, CrossRefClient())
+            if p.get("doi"):
+                await enrich(p, OpenAlexClient())
+        if not p.get("abstract") and (p.get("doi") or p.get("arxiv") or p.get("s2")):
+            await enrich(p, SemanticScholarClient())
+        if not p.get("abstract") and not p.get("arxiv") and len(p["title"]) >= 15:
+            await enrich(p, ArxivClient())
+        if not p.get("abstract"):
+            errors.append(p["title"][:65] + (" · 缺少摘要" if len(p["sources"]) > 1 else " · 未确认匹配"))
 
-    # Match the same bibliographic entry before issuing more network requests.
-    refs = unique(refs)
+    # 原文条目和外部候选分别去重，避免先合并第一条同名记录而跳过歧义检查。
+    local = unique([r for r in refs if r.get("raw")])
+    external = unique([r for r in refs if not r.get("raw")])
+    for ref in local:
+        match = select_reference(ref, external)
+        if match:
+            merge(ref, match)
+            external.remove(match)
+    refs = local + external
     # A complete numbered list defines the scope for this PDF version.
     # Retain unmatched API edges separately rather than counting other editions twice.
     numbered = [r for r in refs if r.get("numbers")]
     numbers = sorted(n for r in numbered for n in r["numbers"])
-    local = [r for r in refs if r.get("raw")]
     if numbers and numbers == list(range(1, len(numbers) + 1)):
         local = numbered
     elif numbers or len(local) < 5 or not all(r.get("year") for r in local):
         local = []
     # 可信的无编号书目也以原文为准，避免外部版本把同一篇排进重点两次。
     if local:
-        root["unmatched_candidates"] = [r for r in refs if r not in local]
+        if retry:
+            external.extend(root.get("unmatched_candidates", []))
+        else:
+            root["unmatched_candidates"] = [r for r in refs if r not in local]
         refs = local
     save("parsed", job, dict(root=root, refs=refs))
     if online:
         todo = [
-            r for r in refs if r.get("raw") and not (r.get("s2") or r.get("openalex"))
+            r for r in refs if r.get("raw") and not r.get("abstract")
         ]
         # Limit concurrent waiters: a queued request should get its own timeout.
         for i in range(0, len(todo), 4):
@@ -363,9 +384,25 @@ async def analyze(job, query, data, links, k, online, progress, f):
     progress(f"正在分析 {len(top)} 篇重点文献，共 {len(refs)} 篇")
 
     async def deep(p):
+        if p.get("chunks"):
+            return
         if not (p.get("arxiv") or any(p.get("oa", [])) or p.get("openalex")):
             await enrich(p, OpenAlexClient())
         await attempt(p["title"][:65] + " / PDF", full(f, p), 20)
+        if p.get("raw") and not p.get("chunks") and not p.get("arxiv"):
+            # 仅借用预印版的开放地址，不覆盖正式版本的 DOI。
+            alternate = dict(title=p["title"], raw=p["raw"], year=p.get("year"))
+            versions = [x for x in external if x.get("arxiv")]
+            row = select_reference(alternate, versions)
+            if not row:
+                row = await attempt(p["title"][:65] + " / 预印版", ArxivClient().lookup(f, alternate))
+            if row and norm(row["title"]) == norm(p["title"]):
+                url = "https://arxiv.org/pdf/" + row["arxiv"]
+                merge(p, dict(oa=[url]))
+                await attempt(p["title"][:65] + " / arXiv PDF", full(f, p), 20)
+
+        if not p.get("chunks"):
+            errors.append(p["title"][:65] + " · 未获取重点全文")
 
     if online:
         await asyncio.gather(*(deep(p) for p in top))

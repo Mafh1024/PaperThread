@@ -91,6 +91,23 @@ async def submit(
     return {"id": id}
 
 
+@app.post("/api/jobs/{id}/retry", status_code=202)
+async def retry(id: str):
+    if status(id)["status"] != "partial":
+        raise HTTPException(409, "仅可重新获取部分完成的任务")
+    if app.state.queue.full():
+        raise HTTPException(503, "队列已满")
+    # 新任务沿用原题录与已取得的摘要、全文，保留原报告供核对。
+    parsed = read("parsed", id)
+    count = len(read("report", id)["cards"]) or 6
+    new_id = uuid4().hex
+    save("parsed", new_id, parsed)
+    save("reading", new_id, parsed["root"]["title"])
+    save("job", new_id, dict(status="queued", message="等待补全"))
+    app.state.queue.put_nowait((new_id, ("", None, [], count, True)))
+    return {"id": new_id}
+
+
 @app.get("/api/jobs/{id}")
 def status(id: str):
     row = read("job", id)
