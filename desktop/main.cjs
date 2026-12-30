@@ -1,12 +1,25 @@
 const { app, BrowserWindow, dialog, shell, Menu } = require('electron')
 const { spawn, spawnSync } = require('node:child_process')
-const { watch, existsSync, readFileSync, writeFileSync } = require('node:fs')
+const { watch, existsSync, readFileSync, writeFileSync, appendFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { createInterface } = require('node:readline')
 const { setTimeout: delay } = require('node:timers/promises')
 
 const { pathToFileURL } = require('node:url')
 const { createRequire } = require('node:module')
+// 保留本地诊断，渲染进程崩溃时用软件图形模式重启一次。
+const software = app.commandLine.hasSwitch('paperthread-software')
+if (software) {
+  app.commandLine.appendSwitch('use-angle', 'swiftshader')
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+}
+function diagnostic(message) {
+  try {
+    appendFileSync(join(app.getPath('userData'), 'desktop.log'), new Date().toISOString() + ' ' + message + '\n')
+  } catch (error) {
+    console.error(error)
+  }
+}
 const sourceConfig = join(app.getPath('userData'), 'source-folder.txt')
 const source = app.isPackaged && existsSync(sourceConfig) ? readFileSync(sourceConfig, 'utf8') : ''
 const dev = !app.isPackaged || Boolean(source)
@@ -23,6 +36,7 @@ let quitting = false
 function fail(error) {
   if (quitting) return
   console.error(error)
+  diagnostic(String(error))
   if (source) writeFileSync(sourceConfig, '')
   dialog.showErrorBox('PaperThread 启动失败', String(error) + (source ? '\n已解除源码关联，下次打开将使用安装版。' : ''))
   app.quit()
@@ -126,6 +140,17 @@ async function launch() {
     })
   }
   window = new BrowserWindow({ width: 1350, height: 900, autoHideMenuBar: !app.isPackaged })
+  window.webContents.on('render-process-gone', (_, details) => {
+    diagnostic('Renderer: ' + JSON.stringify(details))
+    if (quitting) return
+    if (!software) {
+      app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== '--paperthread-software'), '--paperthread-software'] })
+      app.quit()
+    } else {
+      fail('页面进程已退出，请查看 desktop.log')
+    }
+  })
+  window.webContents.on('did-fail-load', (_, code, description) => diagnostic('Load: ' + code + ' ' + description))
   window.webContents.setWindowOpenHandler(({ url: link }) => {
     if (link.startsWith('blob:') || link.startsWith(new URL(url).origin + '/api/pdf/'))
       return { action: 'allow' }

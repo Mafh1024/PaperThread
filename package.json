@@ -20,9 +20,10 @@
     "@vitejs/plugin-vue": "^6.1.2",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1",
     "vite": "^8.4.6"
   },
-  "version": "0.1.1",
+  "version": "0.1.2",
   "main": "desktop/main.cjs",
   "productName": "PaperThread",
   "description": "PaperThread 学术论文辅助阅读与知识脉络梳理工具",
