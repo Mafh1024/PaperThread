@@ -1,3 +1,5 @@
+export const intents = { 研究背景: '#2366c4', 方法采用: '#087953', 结果对比: '#b54c08' }
+
 export const layers = [
   {
     id: 'keyword',
@@ -33,16 +35,12 @@ export function indexPapers({ papers, names }) {
   return ids
 }
 
-export function buildGraph({ papers, names }, center, extra) {
+export function buildGraph({ papers, names, center: origin }, center, extra, direction = '', purpose = '') {
   const root = papers[center]
-  const ids = [
-    ...new Set([
-      center,
-      ...root.refs.slice(0, 3),
-      ...root.incoming,
-      ...root.refs,
-    ]),
-  ].slice(0, 9)
+  const refs = direction === 'incoming' ? [] : root.refs.filter(id =>
+    !purpose || papers[id].uses?.some(u => u.name === purpose))
+  const incoming = direction === 'refs' || purpose ? [] : root.incoming
+  const ids = [...new Set([center, ...refs.slice(0, 6), ...incoming, ...refs])].slice(0, 13)
   const nodes = [],
     relations = []
   function add(id, layer, label) {
@@ -58,7 +56,8 @@ export function buildGraph({ papers, names }, center, extra) {
     add(id, 'paper', title.split(':')[0].slice(0, 32))
     for (const target of papers[id].refs) {
       if (ids.includes(target))
-        relations.push({ source: id, target, type: '引用' })
+        relations.push({ source: id, target, type: id === origin
+          ? purpose || papers[target].uses?.[0]?.name || '引用' : '引用' })
     }
   }
 
@@ -76,7 +75,7 @@ export function buildGraph({ papers, names }, center, extra) {
         .map((l) => ranked.find((k) => l.includes(k))),
     )
     for (const key of ranked) {
-      if (keys.size >= (layer === 'author' ? 16 : 12)) break
+      if (keys.size >= (layer === 'author' ? 22 : 18)) break
       keys.add(key)
     }
     if (counts.has(extra)) keys.add(extra)

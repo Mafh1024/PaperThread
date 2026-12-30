@@ -8,8 +8,9 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import HttpUrl, TypeAdapter
 
 from .analysis import analyze
-from .sources import Fetch, reason
-from .papers import LocalFallback
+from .sources import Fetch, reason, OpenAlexClient, alex
+from .graph import identity
+from .papers import LocalFallback, contexts
 from .store import key, db, read, records, save, schema, select
 
 
@@ -136,11 +137,11 @@ async def lookup(q: str, topic: bool = False):
 
 
 @app.get("/api/reading")
-def reading():
+def reading(saved: bool = False):
     with db.connect() as con:
         rows = con.execute(
             select(records.c.id, records.c.payload)
-            .where(records.c.kind == "reading")
+            .where(records.c.kind == ("saved" if saved else "reading"))
             .order_by(records.c.updated.desc())
         )
         return [dict(id=id, title=json.loads(title)) for id, title in rows]
@@ -190,11 +191,33 @@ def paper(id: str):
         )
     )
     refs = sorted(parsed["refs"], key=lambda x: (x.get("numbers") or [99999])[0])
+    report = read("report", id) or {}
+
+    def reference(x):
+        hits = x.get("contexts")
+        if hits is None or any("intent" not in h for h in hits):
+            hits = contexts(p, x)
+        return dict(**summary(x), node=identity(x), numbers=x.get("numbers", []),
+                    contexts=hits, abstract=x.get("abstract"))
+
+    references = [reference(x) for x in refs]
+    claims = report.get("claims", [])
+    # 同句书目按原编号关联，避免把模型的重点卡片序号当成原文编号。
+    for claim in claims:
+        claim["related"] = [
+            i for i, x in enumerate(references)
+            if any(h["page"] == claim["page"] and claim["text"].strip() in h["text"]
+                   for h in x["contexts"])
+        ]
     return dict(
         **summary(p),
+        saved=read("saved", id) is not None,
+        claims=claims,
+        synthesis=report.get("synthesis"),
+        card_titles=[c["title"] for c in report.get("cards", [])],
         abstract=abstract,
         institutions=institutions,
-        refs=[summary(x) for x in refs],
+        refs=references,
     )
 
 
@@ -218,3 +241,44 @@ async def download_pdf(id: str):
     if not path.exists():
         raise HTTPException(404, "PDF 缓存已清理，请从原文页面下载")
     return FileResponse(path, media_type="application/pdf", filename="paper.pdf")
+
+
+@app.put("/api/collection/{id}")
+def collect(id: str, saved: bool):
+    parsed = read("parsed", id)
+    if not parsed:
+        raise HTTPException(404, "论文不存在")
+    if saved:
+        save("saved", id, parsed["root"]["title"])
+    else:
+        with db.begin() as con:
+            con.execute(records.delete().where(records.c.kind == "saved", records.c.id == id))
+    return {"saved": saved}
+
+
+@app.get("/api/followups/{id}")
+async def followups(id: str, latest: bool = False, page: int = 1):
+    root = result(id, "parsed")["root"]
+    if not 1 <= page <= 1000:
+        raise HTTPException(422, "页码超出范围")
+    client = OpenAlexClient()
+    try:
+        work = root.get("openalex")
+        if not work:
+            if not root.get("doi"):
+                raise HTTPException(404, "查询后续研究需要 DOI 或 OpenAlex ID")
+            work = (await client.lookup(app.state.fetch, root))["openalex"]
+        data = await client.request(app.state.fetch, "", {
+            "filter": "cites:" + work, "page": page, "per_page": 10,
+            "sort": "publication_date:desc" if latest else "cited_by_count:desc",
+        })
+        items = []
+        for row in data["results"]:
+            p = alex(row)
+            save("candidate", key(p["openalex"]), p)
+            items.append({k: p[k] for k in ("openalex", "title", "authors", "keywords", "year", "cited", "urls")})
+        return {"items": items, "more": page < 1000 and page * 10 < data["meta"]["count"]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "OpenAlex 暂时无法查询，请稍后重试") from exc

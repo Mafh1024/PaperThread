@@ -840,3 +840,43 @@ def test_analyze_global_budgets_and_skips_chinese_crossref(local, monkeypatch):
     assert elapsed < 12.0, f"analyze took {elapsed:.2f}s, expected well under budget"
     # 纯中文无 DOI 条目不应进入 Crossref 书目检索
     assert cr_cn_queries == []
+
+
+def test_contexts_separate_sentences_and_tables():
+    text = ("Prior work [1] helps. We use BERT [1]. We outperform [2]. "
+            "Ours 1.1 2.2 3.3 4.4 using [1]. 本文采用模型[1]。与[2]相比效果更好。")
+    root = dict(chunks=[dict(text=text, page=3, section="Methods")])
+    hits = contexts(root, {"numbers": [1]})
+    assert [h["intent"] for h in hits] == ["研究背景", "方法采用", None, "方法采用"]
+    assert hits[1]["text"] == "We use BERT [1]."
+    assert [h["intent"] for h in contexts(root, {"numbers": [2]})] == ["结果对比"] * 2
+
+
+def test_collection_and_citation_evidence():
+    root = LocalFallback.parse(pdf())
+    refs = root.pop("refs")
+    store.save("parsed", "a", dict(root=root, refs=refs))
+    store.save("reading", "a", root["title"])
+    store.save("report", "a", dict(claims=[dict(page=1, text="We propose a new approach [1-2].")]))
+    with TestClient(api.app) as client:
+        assert not client.get("/api/reading?saved=true").json()
+        client.put("/api/collection/a?saved=true")
+        data = client.get("/api/paper/a").json()
+        assert data["saved"] and data["claims"][0]["related"] == [0, 1]
+        assert client.get("/api/reading?saved=true").json()[0]["id"] == "a"
+        client.put("/api/collection/a?saved=false")
+        assert not client.get("/api/reading?saved=true").json()
+        assert client.get("/api/reading").json()[0]["id"] == "a"
+
+
+def test_forward_citations(monkeypatch):
+    async def request(self, f, path, params):
+        assert params == dict(filter="cites:W12", page=2, per_page=10, sort="publication_date:desc")
+        return dict(results=[dict(id="https://openalex.org/W34", title="Later")], meta=dict(count=11))
+
+    monkeypatch.setattr(api.OpenAlexClient, "request", request)
+    store.save("job", "a", dict(status="done"))
+    store.save("parsed", "a", dict(root=dict(openalex="W12")))
+    with TestClient(api.app) as client:
+        data = client.get("/api/followups/a?latest=true&page=2").json()
+        assert not data["more"] and data["items"][0]["openalex"] == "W34"

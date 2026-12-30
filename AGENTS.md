@@ -25,15 +25,16 @@
 
 - **工作区**。此目录就是源码仓库，GitHub 仓库 Mafh1024/PaperThread 的默认分支为 main。仓库内 AGENTS.md 与协作.md 供双方及 AI 使用。
 - **桌面版**。Mac 与 Windows 共用 Electron、Vue 3 和 FastAPI。首次 npm ci 后运行 npm run desktop:setup 创建桌面 PaperThread，双击或 npm run desktop:dev 启动源码版。npm run desktop:pack 在当前系统打包，输出 release（Windows 需已装 PyInstaller，如 `uv pip install --python .venv/Scripts/python.exe pyinstaller==6.22.3`）。Mac 已实测桌面启动、Vue 热更新、Python 重载后接口、退出清理、样本检索和独立应用。Windows GitHub Actions 运行 52536684725 已通过快捷方式启动、窗口识别、API 和 EXE 构建，对应远端 8ca6f4f，未含后续本地修改。2026-12-30 Windows 本机已执行 npm ci 与 `npm run desktop:pack` 生成 `release/PaperThread Setup 0.1.1.exe`。可在 Actions 手动运行 Windows desktop。
-- **界面**。默认进入文献搜索。我的阅读只显示本地阅读记录，无页内分栏、重复标题和空状态提示。未打开论文时从知识图谱进入演示图谱，按需加载本地 public/papers.json。
+- **界面**。默认进入文献搜索。阅读历史自动记录任务，我的文献只列主动收藏，移出不删历史。未打开论文时从知识图谱进入演示图谱，按需加载本地 public/papers.json。
 - **已实现**。Vue 3 + kgstrata + Three.js 三层图谱，上层关键词、中层论文、下层作者。独立样本入口读取 `public/papers.json`，来自本机 PaperThread MySQL 副本的 OpenAlex 样本，共 9,600 篇、144,643 条样本内引用。按需用 `scripts/export.py` 更新，详见 README。
 - **Windows 图谱黑屏修复**。本机原 v0.1.1 在图谱浏览时发生 4 次 LiveKernelEvent 141，故障驱动均为 AMD 核显 `amdkmdag.sys`（32.0.11038.3，Tdr:6，系统 10.0.26300），随后 PaperThread/electron 主进程 AppHang，Wallpaper Engine 与加速器连带卡退；根因是 WebGL 3D 负载触发 AMD 驱动超时而非 Mac 跨系统打包错误。现 `desktop/main.cjs` 在 Windows 默认强制 WebGL 使用 SwiftShader（`PT_HARDWARE_GL=1` 可关闭），`src/App.vue` 在 Windows 高分屏下将画布像素比限制为 1 并在卸载时恢复。本机打包版实测图谱正常、接口 200，0 新增 141 事件，壁纸进程不受影响；暗色自动旋转约 18 FPS（原参数 8.5 FPS）。本地安装包另存于 `C:\Users\MECHREVO\Downloads\PaperThread.Setup.0.1.1-win-gpu-fix.exe`（未覆盖用户原包）。
 - **已验证**。在 PaperThread 目录执行 `npm ci` 安装依赖后可用 `npm run dev -- --port 5186` 启动。本次通过 `npm run build`，检查了样本关系去重。Edge 验证三层显示、节点详情、切换中心和窄屏布局。左上可单独查看关键词、论文或作者层，右上可重置视角、旋转和全屏。Edge 已验证单层切换、恢复全部、全屏进出及中英文和亮暗主题切换，刷新后保留语言与主题。搜索 RoBERTa: 后确认右侧“引用 → BERT”。
-- **阅读与分析**。左侧「文献搜索」支持自动识别、单篇和主题检索，上传 PDF 显示传输进度和分析阶段，顶部「检索设置」提供联网开关和链接，侧栏可打开知识图谱。支持标题、DOI、arXiv、Semantic Scholar、OpenAlex ID 和领域问题检索。综合结果按相关性和被引量排序，支持来源、年份和开放 PDF 筛选。单篇页展示题录、原文摘要、可下载的 PDF 和默认 10 条可展开的参考文献，右上角「知识图谱」进入 3D 分层视图，FastAPI 异步任务整合 arXiv、Semantic Scholar、OpenAlex、Crossref，PyMuPDF 提取书目和引用语境。默认深析 6 篇，贡献摘录、证据等级、分析卡片和 Markdown 可经后端报告接口获取。论文详情页以参考文献列表收尾。连续编号书目优先，外部未匹配候选单独保留。可用 `?job=任务ID` 恢复论文详情。Edge 实测 Attention Is All You Need 的参考文献从 10 条展开至 40 条再收起，可进入本次三层图谱并返回论文详情。
-- **启动和验证**。PaperThread 下首次执行 `uv venv --python 3.13` 和 `uv pip install -r requirements.txt`，运行 `.venv/bin/python -m uvicorn backend.api:app --port 8196` 并启动上述 Vite 服务。默认 SQLite，可配置 MySQL、Neo4j 和模型，见 README。`.venv/bin/python -m pytest -q` Mac 此前通过 18 项，Windows 本轮通过 32 项；前端构建在 Mac 此前通过，Windows 本轮 `npm run build` 与 `desktop:pack` 已通过。Edge 实测 1706.03762 上传、手动链接、报告恢复、40 条引用图谱与样本入口。Edge 复测深度学习检索、排序、375px 上传、10 条展开到 40 条及图谱，开放 PDF 下载与原文件一致。隔离 MySQL 已验证写入和读取，Neo4j 同一任务写入两次与 NetworkX 计数一致，测试实例已停止。
-- **本地新版**。侧栏仅上传 PDF、文献搜索、知识图谱、我的阅读。阅读记录按任务保存到本地数据库。已缓存的检索结果和已解析的上传文件可在后台补全前显示，通过 ?job=任务ID 恢复。Edge 模拟延迟后失败，刷新保留已有题录和书目。Mac 开发版与新打包应用通过重开、离线上传、图谱、检索和排队时打开阅读记录，开发版 Vue 热更新通过。Mac 原安装版已通过「工作目录」关联本地仓库，重启后核对窗口四项导航和 /api/reading 返回 200，未替换应用。
-- **文献解析**。PyMuPDF 提取文本时按坐标去重假粗体重复 span 并做 NFKC 规范化；支持无冒号/句点 Abstract、APS 小字号摘要、知网封面与【摘要】/［1］全角格式；书目起点排除目录页 References 误命中，支持 [Adi26] 类字母标签书目；乱码字体 PDF 明确提示文字层编码异常。reference 与候选核对支持 APS 逗号题名、GB/T 7714 类型标识剥离、Ronneberger O 姓前格式和拼音姓名正倒置。配置 DEEPSEEK_API_KEY（环境变量或本地 gitignored .env；桌面密钥文件中 work01 已废弃，本地 .env 用 work02）后，对缺 DOI/arXiv 的原文书目按 20 条/批、并发 4 清洗字段（原文核实采纳、7 天缓存、失败回退本地）。外部补全采用全阶段硬时间预算：根论文匹配 `PT_ROOT_BUDGET` 默认 6s，DeepSeek 清洗与 arXiv `batch_ids` 并行（`PT_CLEAN_BUDGET`/`PT_ARXIV_BATCH_BUDGET` 各默认 10s），书目补全池 `PT_RESOLVE_BUDGET` 默认 12s（单次 ID 查询 `PT_ID_TIMEOUT` 5s、书目检索 `PT_SEARCH_TIMEOUT` 6s，arXiv 长标题兜底 `PT_ARXIV_TITLE_MAX` 默认 6 条），重点全文 `PT_DEEP_BUDGET` 默认 6s，超时到点即带已有结果出卡片与图谱。书目精确补全按 OpenAlex 免费单实体 DOI 接口优先短路（拿到摘要即不再查 Crossref/S2），纯中文无 DOI 题名不空查 Crossref/arXiv。OpenAlex 计费 `search`/`filter` 通道与免费单实体 DOI 通道分开熔断（`OPENALEX_KEY`、`S2_KEY` 支持环境变量或 `.env`）；Crossref 基础间隔 0.25s 并按 429 自适应降速（短 429 不再全局拉黑 120s），arXiv `search_query` 强制单连接并净化标题组合音符/引号。上传 PDF 的本地题名/摘要/书目在提交时即落库可供预览。Mac 六篇同源回放此前为 209 条中匹配 194、摘要 175、重点全文 23/36（本轮规则改动后 Mac 回放未重跑）。Windows 用 20 篇桌面测试 PDF 实测：11/11 英文 PDF 本地摘要非空，APS 论文 38 条书目外部匹配 37 条（30 条摘要），中文期刊英文书目 21 条匹配 20 条（16 条摘要），《中药熏蒸》本地抽出 27 条、去重后 26 条书目并恢复 1047 字摘要（纯中文国内期刊多未被 OpenAlex/Crossref 收录，保留本地条目并由前端提供题名检索链接）。
-- **下一步**。Windows 桌面快捷方式（desktop:setup）与源码关联热更新、安装新版安装包后在用户真实桌面会话人工复验知识图谱与壁纸/加速器共存、DeepSeek 清洗在桌面 UI 的端到端确认，以及 Mac 合并后复跑六篇同源回放。继续核对不同出版版本、无标题书目、扫描件和纯中文国内期刊的外部覆盖；`reduce_model` 的 LLM_URL 贡献归纳真实模型调用与知网机构登录仍待验。
+- **阅读与分析**。左侧「文献搜索」支持自动识别、单篇和主题检索，上传 PDF 显示传输进度和分析阶段，顶部「检索设置」提供联网开关和链接，侧栏可打开知识图谱。支持标题、DOI、arXiv、Semantic Scholar、OpenAlex ID 和领域问题检索。综合结果按相关性和被引量排序，支持来源、年份和开放 PDF 筛选。单篇页展示题录、原文摘要、可下载的 PDF 和默认 10 条可展开的参考文献，右上角「知识图谱」进入 3D 分层视图，FastAPI 异步任务整合 arXiv、Semantic Scholar、OpenAlex、Crossref，PyMuPDF 提取书目和引用语境。默认深析 6 篇，贡献摘录、证据等级、分析卡片和 Markdown 可经后端报告接口获取。论文详情页展示贡献原句、同句引用和可选模型解读。参考文献可按研究背景、方法采用、结果对比筛选，展开查看正文与摘要。连续编号书目优先，外部未匹配候选单独保留。可用 `?job=任务ID` 恢复论文详情。Edge 实测 Attention Is All You Need 的参考文献从 10 条展开至 40 条再收起，可进入本次三层图谱并返回论文详情。
+- **启动和验证**。PaperThread 下首次执行 `uv venv --python 3.13` 和 `uv pip install -r requirements.txt`，运行 `.venv/bin/python -m uvicorn backend.api:app --port 8196` 并启动上述 Vite 服务。默认 SQLite，可配置 MySQL、Neo4j 和模型，见 README。`.venv/bin/python -m pytest -q` Mac 此前通过 18 项，Windows 本轮（合并远端后）通过 35 项；前端构建在 Mac 此前通过，Windows 本轮 `npm run build` 与 `desktop:pack` 已通过。Edge 实测 1706.03762 上传、手动链接、报告恢复、40 条引用图谱与样本入口。Edge 复测深度学习检索、排序、375px 上传、10 条展开到 40 条及图谱，开放 PDF 下载与原文件一致。隔离 MySQL 已验证写入和读取，Neo4j 同一任务写入两次与 NetworkX 计数一致，测试实例已停止。
+- **本地新版**。侧栏仅上传 PDF、文献搜索、知识图谱、我的文献、阅读历史。阅读记录按任务保存到本地数据库。已缓存的检索结果和已解析的上传文件可在后台补全前显示，通过 ?job=任务ID 恢复。Edge 模拟延迟后失败，刷新保留已有题录和书目。Mac 开发版与新打包应用通过重开、离线上传、图谱、检索和排队时打开阅读记录，开发版 Vue 热更新通过。Mac 原安装版已通过「工作目录」关联本地仓库，重启后核对窗口四项导航和 /api/reading 返回 200，未替换应用。
+- **文献解析**。PyMuPDF 提取文本时按坐标去重假粗体重复 span 并做 NFKC 规范化；支持无冒号/句点 Abstract、APS 小字号摘要、知网封面与【摘要】/［1］全角格式；书目起点排除目录页 References 误命中，支持 [Adi26] 类字母标签书目；乱码字体 PDF 明确提示文字层编码异常。reference 与候选核对支持 APS 逗号题名、GB/T 7714 类型标识剥离、Ronneberger O 姓前格式和拼音姓名正倒置。配置 DEEPSEEK_API_KEY（环境变量或本地 gitignored .env；桌面密钥文件中 work01 已废弃，本地 .env 用 work02）后，对缺 DOI/arXiv 的原文书目按 20 条/批、并发 4 清洗字段（原文核实采纳、7 天缓存、失败回退本地）。外部补全采用全阶段硬时间预算：根论文匹配 `PT_ROOT_BUDGET` 默认 6s，DeepSeek 清洗与 arXiv `batch_ids` 并行（`PT_CLEAN_BUDGET`/`PT_ARXIV_BATCH_BUDGET` 各默认 10s），书目补全池 `PT_RESOLVE_BUDGET` 默认 12s（单次 ID 查询 `PT_ID_TIMEOUT` 5s、书目检索 `PT_SEARCH_TIMEOUT` 6s，arXiv 长标题兜底 `PT_ARXIV_TITLE_MAX` 默认 6 条），重点全文 `PT_DEEP_BUDGET` 默认 6s，超时到点即带已有结果出卡片与图谱。书目精确补全按 OpenAlex 免费单实体 DOI 接口优先短路（拿到摘要即不再查 Crossref/S2），纯中文无 DOI 题名不空查 Crossref/arXiv。OpenAlex 计费 `search`/`filter` 通道与免费单实体 DOI 通道分开熔断（`OPENALEX_KEY`、`S2_KEY` 支持环境变量或 `.env`）；Crossref 基础间隔 0.25s 并按 429 自适应降速（短 429 不再全局拉黑 120s），arXiv `search_query` 强制单连接并净化标题组合音符/引号。上传 PDF 的本地题名/摘要/书目在提交时即落库可供预览。Mac 六篇同源回放此前为 209 条中匹配 194、摘要 175、重点全文 23/36（本轮规则改动后 Mac 回放未重跑）。Windows 用 20 篇桌面测试 PDF 实测：11/11 英文 PDF 本地摘要非空，APS 论文 38 条书目外部匹配 37 条（30 条摘要），中文期刊英文书目 21 条匹配 20 条（16 条摘要），《中药熏蒸》本地抽出 27 条、去重后 26 条书目并恢复 1047 字摘要（纯中文国内期刊多未被 OpenAlex/Crossref 收录，保留本地条目并由前端提供题名检索链接）。跨页图注与无编号书目沿用项目顺序扫描规则，候选核对首作者、题名、年份与标识冲突。
+- **引用探索**。中英文句级规则标注三类用途，不确定时保留原文且不显示标签。带 DOI 或 OpenAlex ID 的已完成任务可展开后续研究，每次按高被引或最新加载 10 篇。图谱只加入已加载的施引文献，支持方向切换、用途着色与筛选、返回上个中心。默认关键词、论文、作者上限为 18、13、22。Edge 使用隔离库实测 Attention Is All You Need 收藏与移出、历史、40 条书目展开、用途筛选、在线两种排序、图谱换中心与关联论文返回。真实模型归纳和 Windows 新版未验。
+- **下一步**。Windows 安装新版安装包后人工复验知识图谱（SwiftShader）与壁纸/加速器共存、桌面源码关联热更新、DeepSeek 清洗在桌面 UI 的端到端确认，以及 Mac 合并后复跑六篇同源回放与新版引用探索。继续核对不同出版版本、无标题书目和扫描件；真实模型归纳（reduce_model / LLM_URL）与知网机构登录仍待验。
 
 ## 已确认的产品方向与后续规划
 
@@ -41,12 +42,22 @@
 - **领域综述**。在搜索框和结果之间提供几百字的综述，涵盖领域背景、主要方向、代表成果及后续问题。当前检索结果为主要依据，方向覆盖不足时可补查背景。推荐阅读直接指向当前结果列表里的论文。
 - **单篇贡献**。先展示论文题录，在信息页后台补上一两行贡献说明。优先结合作者对研究基础和成果的表述，证据不足时参考关键引文的摘要。参考文献尽量获取摘要，自动获取少数关键文献的全文，优先看原文明确依赖、比较或在方法与结果中反复引用的文献。
 - **PDF 阅读与 AI**。原文在左，AI 对话在右，左侧用于功能导航，上方放 PDF 操作。优先复用许可允许的开源 PDF 阅读实现，参照 Zotero、Adobe Acrobat 和 WPS 梳理常用操作。选中文字可带页码加入对话，简单解释或翻译在划词浮窗就地显示。论文问答可检索全文，回答必须附可点击引用，跳回原文时临时黄色高亮。
-- **引用跟读与个人关系网**。支持从当前论文沿引用继续追两步，只展示资料齐全的路径，其余节点保留书目入口。后续对齐多次导入的同一论文，形成个人文献关系网。个人文献来自主动导入或打开 PDF 阅读的论文，书目中的引用条目单独标记。保留 NetworkX 建图和 Neo4j 保存、查询关系。
+- **引用跟读与个人关系网**。支持从当前论文沿引用继续追两步，只展示资料齐全的路径，其余节点保留书目入口。后续对齐多次导入的同一论文，形成个人文献关系网。个人文献来自主动收藏的论文，书目中的引用条目单独标记。保留 NetworkX 建图和 Neo4j 保存、查询关系。
 - **技术与交付**。沿用 Electron、Vue 和 Python/FastAPI，交付 Mac 与 Windows 安装包。个人数据各端保存，默认使用本地 SQLite，保留按需配置 MySQL 的能力。AI 凭据由用户在桌面版配置。现阶段无需部署云服务器或增加 Rust。优先复用现有实现，技术变更以明确的产品需求和实训要求为依据。
+
+## 后续开发目标（主动记录用户后续想要完成的功能）
+
+按用户能实际完成的阅读任务安排。以下均为待办，技术候选先验证成本、效果与双端兼容性。
+
+1. **读原文并留下笔记**。内置 PDF 阅读器，左侧目录、缩略图、标注和笔记，中间原文，右侧可收起助手。缩放、翻页、页码跳转、选择文本、高亮、笔记、复制及恢复阅读位置。保存页码和文本坐标，让贡献、引用语境和问答出处能定位并高亮。
+2. **边读边问**。选区浮条提供划词与段落翻译、术语、通俗解释和追问。单篇 RAG 按章节和页码分段，比较关键词、Embedding、向量检索、向量数据库与 Reranker 的收益。对话支持停止、重试、按论文保存、流式 Markdown、表格、代码与实时 LaTeX，处理未闭合公式。贡献按作者原文、明确关联的研究基础、AI 解读分层，核对实验数据与出处，关联文献按需取摘要。
+3. **可打断式 AI 陪读**。参考 OpenMAIC，按基础和目标生成讲解提纲，支持速读、零基础、数学推导、代码复现。同步 PDF，随时暂停、追问、举例、恢复进度。先文字，后评估语音和动态演示。翻译由当前页扩展到全文双语对照、保留版式与术语统一。
+4. **多篇研究与可视化**。主动收藏作为种子，选多篇比较方法、贡献、局限与阅读顺序。评估论文推荐系统，结合查询相关性和收藏进行可选重排并展示原因，浏览历史不作为收藏。研究文献耦合、共被引、领域统计看板与领域综述。普通 RAG 先试引用邻居扩展，再评估 GraphRAG、实体关系和社区报告。用后续研究回答哪些工作改进了本文。
+5. **按实测决定投入**。用 arXiv、IEEE 双栏、中文、复杂书目各 5 篇人工核验，对照现有方案、GROBID 和组合方案的召回、误配、DOI、延迟、内存及打包负担。优先解决整类阅读失败。用人工样本评估引用用途、证据定位、摘要一致性和推荐前五篇相关性。
 
 ## 安装与源码联动
 
-GitHub Releases 提供独立安装包。安装版可以通过「工作目录」关联已初始化依赖的本地源码仓库。Vue 热更新，Python 服务重载。关联不执行 Git 拉取或推送。
+日常只推送 main，不上传安装包至 Release Assets，不触发发布工作流。Mac 使用现有源码联动。Windows 由队友的 AI 在本机按 README 执行 npm ci、npm run desktop:setup 和 npm run desktop:pack，验证 release 下的 EXE。安装版可以通过「工作目录」关联已初始化依赖的本地源码仓库。Vue 热更新，Python 服务重载。关联不执行 Git 拉取或推送。
 
 ## 两人协作与 Git 规则
 
