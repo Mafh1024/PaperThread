@@ -1,7 +1,7 @@
 <script setup>
-import { ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import {
-  LibraryBig,
+  LibraryBig, History,
   Search,
   Plus,
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   ExternalLink,
 } from '@lucide/vue'
 import Results from './Results.vue'
+import { intents } from './graph'
 import Graph from './App.vue'
 
 const shelf = ref('文献搜索')
@@ -21,9 +22,10 @@ const ready = ref(false)
 async function navigate(name) {
   clearReport()
   shelf.value = name
-  if (name === '我的阅读') {
+  if (name !== '文献搜索') {
+    recent.value = []
     try {
-      recent.value = await (await fetch('/api/reading')).json()
+      recent.value = await (await fetch('/api/reading?saved=' + (name === '我的文献'))).json()
     } catch {
       error.value = '阅读记录加载失败'
     }
@@ -46,6 +48,108 @@ const results = shallowRef(),
   expanded = ref(false),
   percent = ref(null),
   localPdf = ref('')
+const filter = ref(''),
+  trail = ref([]),
+  saving = ref(false)
+const filtered = computed(() =>
+  (paper.value?.refs || []).filter(
+    (x) => !filter.value || x.contexts.some((h) => h.intent === filter.value),
+  ),
+)
+function uses(x) {
+  return Object.keys(intents)
+    .map((name) => ({
+      name,
+      count: x.contexts.filter((h) => h.intent === name).length,
+    }))
+    .filter((x) => x.count)
+    .sort((a, b) => b.count - a.count)
+}
+async function collect() {
+  const id = job.value
+  saving.value = true
+  try {
+    error.value = ''
+    const response = await fetch('/api/collection/' + id + '?saved=' + !paper.value.saved, {
+      method: 'PUT',
+    })
+    if (!response.ok) throw Error()
+    const data = await response.json()
+    if (job.value === id) paper.value = { ...paper.value, saved: data.saved }
+  } catch {
+    error.value = '收藏更新失败，请重试'
+  } finally {
+    saving.value = false
+  }
+}
+const laterPanel = ref(),
+  later = ref([]),
+  loadingLater = ref(false),
+  more = ref(false)
+const laterError = ref(''),
+  latest = ref(false)
+async function follow(sort, page = 1) {
+  if (loadingLater.value) return
+  const id = job.value
+  loadingLater.value = true
+  latest.value = sort
+  laterError.value = ''
+  if (page === 1) {
+    later.value = []
+    more.value = false
+  }
+  try {
+    const r = await fetch('/api/followups/' + id + '?latest=' + sort + '&page=' + page)
+    const data = await r.json()
+    if (!r.ok) throw Error(data.detail)
+    if (job.value !== id) return
+    later.value.push(...data.items)
+    more.value = data.more
+  } catch (e) {
+    if (job.value === id) laterError.value = e.message
+  } finally {
+    if (job.value === id) loadingLater.value = false
+  }
+}
+async function explore(x) {
+  if (busy.value) return
+  const from = job.value
+  trail.value.push({
+    id: from,
+    pdf: localPdf.value,
+    scroll: window.scrollY,
+    filter: filter.value,
+    expanded: expanded.value,
+    later: later.value,
+    more: more.value,
+    latest: latest.value,
+    open: laterPanel.value?.open,
+  })
+  localPdf.value = ''
+  query.value = x.openalex || x.doi || x.arxiv || x.title
+  await submit()
+  if (job.value === from && trail.value.length) localPdf.value = trail.value.pop().pdf
+}
+async function goBack() {
+  if (trail.value.length) {
+    const previous = trail.value.pop()
+    localPdf.value = previous.pdf
+    await loadJob(previous.id)
+    if (job.value !== previous.id) return
+    filter.value = previous.filter
+    expanded.value = previous.expanded
+    later.value = previous.later
+    latest.value = previous.latest
+    more.value = previous.more
+    requestAnimationFrame(() => {
+      if (laterPanel.value && previous.open) laterPanel.value.open = true
+      window.scrollTo(0, previous.scroll)
+    })
+    return
+  }
+  if (shelf.value !== '文献搜索') return navigate(shelf.value)
+  clearReport()
+}
 function light() {
   document.documentElement.dataset.theme = 'light'
   document.documentElement.lang = 'zh-CN'
@@ -135,6 +239,8 @@ function back() {
   light()
 }
 function clearReport() {
+  for (const item of trail.value) if (item.pdf) URL.revokeObjectURL(item.pdf)
+  trail.value = []
   job.value = ''
   ready.value = false
   busy.value = false
@@ -146,6 +252,9 @@ function clearReport() {
   query.value = links.value = error.value = ''
 }
 async function loadJob(id) {
+  filter.value = laterError.value = ''
+  later.value = []
+  latest.value = expanded.value = more.value = loadingLater.value = false
   job.value = id
   history.replaceState(null, '', '?job=' + id)
   busy.value = true
@@ -212,6 +321,7 @@ async function submit(file) {
   error.value = ''
   busy.value = true
   message.value = '正在提交'
+  const source = job.value
   const body = new FormData()
   if (file) body.append('file', file)
   else body.append('query', query.value.trim())
@@ -222,9 +332,11 @@ async function submit(file) {
       URL.revokeObjectURL(localPdf.value)
       localPdf.value = ''
     }
-    job.value = (
+    const next = (
       file ? await sendFile(body) : await api('', { method: 'POST', body })
     ).id
+    if (job.value !== source) return
+    job.value = next
     message.value = '正在读取论文'
     percent.value = null
     loadJob(job.value)
@@ -249,6 +361,46 @@ async function retryMissing() {
 async function openGraph(sample = false) {
   try {
     dataset.value = sample ? undefined : await api('/' + job.value + '/graph')
+    if (!sample) {
+      const { center, papers, names } = dataset.value
+      for (const x of paper.value.refs) {
+        if (papers[x.node]) {
+          papers[x.node].uses = uses(x)
+          papers[x.node].contexts = x.contexts
+        }
+      }
+      // 只合并用户主动加载的后续研究，引用方向始终指向被引论文。
+      for (const x of later.value) {
+        if (papers[x.openalex]) {
+          const refs = papers[x.openalex].refs
+          if (x.openalex !== center && !refs.includes(center)) refs.push(center)
+          continue
+        }
+        const row = (papers[x.openalex] = {
+          title: x.title,
+          year: x.year,
+          urls: x.urls,
+          refs: [center],
+        })
+        for (const layer of ['author', 'keyword']) {
+          row[layer] = [
+            ...new Set(
+              x[layer + 's'].filter(Boolean).map((name) => {
+                const key =
+                  layer +
+                  ':' +
+                  name
+                    .trim()
+                    .toLowerCase()
+                    .replace(/[^\p{L}\p{N}]/gu, '')
+                names[key] = name
+                return key
+              }),
+            ),
+          ]
+        }
+      }
+    }
     view.value = true
     window.scrollTo(0, 0)
   } catch (e) {
@@ -292,8 +444,9 @@ async function openGraph(sample = false) {
       <button title="知识图谱" :disabled="!!paper && !ready" @click="openGraph(!paper)">
         <Network /><span>知识图谱</span>
       </button>
-      <button title="我的阅读" :class="{ chosen: shelf !== '文献搜索' && !paper }" @click="navigate('我的阅读')">
-        <LibraryBig /><span>我的阅读</span>
+      <button v-for="name in ['我的文献','阅读历史']" :key="name" :title="name"
+        :class="{ chosen: shelf === name && !paper }" @click="navigate(name)">
+        <component :is="name === '我的文献' ? LibraryBig : History" /><span>{{ name }}</span>
       </button>
     </div>
     <input
@@ -323,7 +476,7 @@ async function openGraph(sample = false) {
     </dialog>
     <div class="workspace">
       <header>
-        <button v-if="paper || results" aria-label="返回" @click="clearReport">
+        <button v-if="paper || results || trail.length" aria-label="返回" @click="goBack">
           <ArrowLeft :size="19" />
         </button>
         <strong v-if="paper || results || shelf === '文献搜索'">{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
@@ -425,6 +578,9 @@ async function openGraph(sample = false) {
           >
         </dl>
         <nav class="actions">
+          <button :disabled="saving" :aria-pressed="paper.saved" @click="collect">
+            <LibraryBig :size="16" />{{ paper.saved ? '移出我的文献' : '加入我的文献' }}
+          </button>
           <a
             :href="localPdf || referenceUrl(paper)"
             target="_blank"
@@ -446,31 +602,78 @@ async function openGraph(sample = false) {
           >
           <span v-else>暂无开放 PDF</span>
         </nav>
-        <h2>
-          参考文献 <span>{{ paper.refs.length }}</span>
-        </h2>
+        <template v-if="paper.claims.length">
+          <h2>核心贡献 <span>作者原文摘录</span></h2>
+          <div class="note" v-for="(claim, i) in paper.claims" :key="i">
+            <small>{{ claim.page ? '第 ' + claim.page + ' 页 · ' : '' }}{{ claim.section }}</small>
+            <p>{{ claim.text }}</p>
+            <details v-if="claim.related.length">
+              <summary>同句引用 · {{ claim.related.length }}</summary>
+              <div v-for="r in claim.related" :key="r">
+                <button class="link" @click="explore(paper.refs[r])">
+                  [{{ paper.refs[r].numbers?.[0] || r + 1 }}] {{ paper.refs[r].title }} →
+                </button>
+                <p v-if="paper.refs[r].abstract">{{ paper.refs[r].abstract }}</p>
+              </div>
+            </details>
+          </div>
+          <div class="note" v-if="paper.synthesis">
+            <strong>AI 解读</strong>
+            <p>{{ paper.synthesis }}</p>
+            <small v-for="(title, i) in paper.card_titles" :key="i"
+              >[R{{ i + 1 }}] {{ title }}<br
+            /></small>
+          </div>
+        </template>
+        <h2>参考文献 <span>{{ paper.refs.length }}</span></h2>
+        <div class="uses" v-if="paper.refs.some((x) => uses(x).length)">
+                  <button :aria-pressed="!filter" @click="filter=''; expanded=false">全部</button>
+                  <button v-for="(color,name) in intents" :key="name" :style="{color}"
+                    :aria-pressed="filter===name" @click="filter=name; expanded=false">
+                    {{ name }} {{ paper.refs.filter(x=>x.contexts.some(h=>h.intent===name)).length }}
+                  </button>
+                </div>
         <ol>
-          <li
-            v-for="(x, i) in paper.refs.slice(0, expanded ? undefined : 10)"
-            :key="i"
-          >
-            <a :href="referenceUrl(x)" target="_blank" rel="noopener"
-              >{{ x.title }} <ExternalLink :size="14"
-            /></a>
-            <small>{{ x.authors?.slice(0, 3).join('，') }}　{{ x.year }}</small>
-          </li>
-        </ol>
-        <button
-          v-if="paper.refs.length > 10"
-          class="expand"
-          @click="expanded = !expanded"
+                  <li v-for="x in filtered.slice(0, expanded ? undefined : 10)" :key="x.node"
+                      :value="x.numbers?.[0] || paper.refs.indexOf(x)+1">
+                    <a :href="referenceUrl(x)" target="_blank" rel="noopener">{{ x.title }} <ExternalLink :size="14"/></a>
+                    <small>{{ x.authors?.slice(0,3).join('，') }}　{{ x.year }}</small>
+                    <div class="uses">
+                      <span class="tag" v-for="u in uses(x)" :key="u.name" :style="{color:intents[u.name]}">{{ u.name }} × {{ u.count }}</span>
+                      <button @click="explore(x)">阅读详情 →</button>
+                    </div>
+                    <details v-if="x.contexts.length">
+                      <summary>查看 {{ x.contexts.length }} 处正文引用</summary>
+                      <div class="note" v-for="(h,i) in x.contexts" :key="i">
+                        <small :style="{color:intents[h.intent]}">{{ h.intent }}　{{ h.page ? '第 '+h.page+' 页' : '' }} {{ h.section }}</small>
+                        <p>{{ h.text }}</p>
+                      </div>
+                    </details>
+                    <details v-if="x.abstract"><summary>文献摘要</summary>{{ x.abstract }}</details>
+                  </li>
+                </ol>
+        <button v-if="filtered.length > 10" class="expand" @click="expanded = !expanded">
+                  {{ expanded ? '收起参考文献' : '展开其余 '+(filtered.length-10)+' 篇' }}
+                </button>
+        <details
+          ref="laterPanel"
+          v-if="ready && (paper.openalex || paper.doi)"
+          @toggle="$event.target.open && !later.length && follow(latest)"
         >
-          {{
-            expanded
-              ? '收起参考文献'
-              : '展开其余 ' + (paper.refs.length - 10) + ' 篇'
-          }}
-        </button>
+                  <summary>后续研究 · 联网查看引用本文的论文</summary>
+                  <div class="uses">
+                    <button :disabled="loadingLater" :aria-pressed="!latest" @click="follow(false)">高被引</button>
+                    <button :disabled="loadingLater" :aria-pressed="latest" @click="follow(true)">最新发表</button>
+                  </div>
+                  <ol><li v-for="x in later" :key="x.openalex">
+                    <button class="link" @click="explore(x)">{{ x.title }}</button>
+                    <small>{{ x.year }} {{ x.cited == null ? '' : '· 被引 '+x.cited+' 次' }}</small>
+                  </li></ol>
+                  <p v-if="loadingLater">正在查询 OpenAlex…</p>
+                  <p v-else-if="laterError">{{ laterError }}</p>
+                  <p v-else-if="!later.length">OpenAlex 暂无后续研究</p>
+                  <button class="expand" v-if="more && !loadingLater" @click="follow(latest, later.length/10+1)">查看更多</button>
+                </details>
       </article>
       <p v-if="(paper || results) && error" role="alert">{{ error }}</p>
     </div>
@@ -835,7 +1038,46 @@ dd {
   margin: 0;
   color: #425565;
 }
+.uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+  align-items: center;
+}
+.uses button,
+.tag {
+  font-size: 13px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: #eff4f6;
+}
+.uses button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+details {
+  margin: 10px 0;
+  line-height: 1.65;
+}
+summary,
+.link {
+  cursor: pointer;
+  color: #08776f;
+  font-size: 14px;
+}
+.note {
+  padding: 12px 16px;
+  background: #f4f8f8;
+  border-left: 3px solid #14998a;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.note p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
 .actions {
+  flex-wrap: wrap;
   padding: 20px 0;
   border-block: 1px solid #dae3e5;
   margin: 32px 0;

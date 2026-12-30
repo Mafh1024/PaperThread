@@ -189,6 +189,16 @@ def contexts(p, ref):
     nums = set(ref.get("numbers", []))
     author = (ref.get("authors") or [ref.get("raw", "").split(",")[0]])[0].split()
     surname = author[-1] if author else ""
+
+    def excerpt(c, m):
+        # 只用引用所在句，避免把相邻句的用途算到同一篇文献。
+        text = c["text"]
+        left = re.split(r"(?<!et al\.)(?<=[.!?])\s+|(?<=[。！？])", text[:m.start()])[-1]
+        right = re.split(r"(?<!et al\.)(?<=[.!?])\s+|(?<=[。！？])", text[m.end():])[0]
+        sentence = (left[-350:] + m[0] + right[:350]).strip()
+        return dict(page=c["page"], section=c["section"], text=sentence,
+                    intent=citation_intent(sentence))
+
     hits = []
     for c in p.get("chunks", []):
         for m in re.finditer(r"\[([0-9, –\-]+)\]", c["text"]):
@@ -197,26 +207,14 @@ def contexts(p, ref):
                 for x, y in re.findall(r"(\d+)(?:\s*[-–]\s*(\d+))?", m[1])
                 for n in nums
             ):
-                hits.append(
-                    dict(
-                        page=c["page"],
-                        section=c["section"],
-                        text=c["text"][max(0, m.start() - 130) : m.end() + 130],
-                    )
-                )
+                hits.append(excerpt(c, m))
         if surname and ref.get("year"):
             for m in re.finditer(
                 r"\b" + re.escape(surname) + r"\b.{0,35}?" + str(ref["year"]),
                 c["text"],
                 re.I,
             ):
-                hits.append(
-                    dict(
-                        page=c["page"],
-                        section=c["section"],
-                        text=c["text"][max(0, m.start() - 100) : m.end() + 100],
-                    )
-                )
+                hits.append(excerpt(c, m))
     return hits
 
 
@@ -392,3 +390,18 @@ class LocalFallback:
                 )
             ),
         )
+
+
+def citation_intent(sentence):
+    """按 SciCite 的三类用途标注有明确措辞的句子。"""
+    # PDF 表格经常与段落拼到一起，数值密集行不推断用途。
+    if len(re.findall(r"\d+\.\d+", sentence)) >= 4:
+        return None
+    patterns = [
+        ("结果对比", r"\b(?:outperform\w*|baseline[s]?|compared? (?:to|with)|better than|versus)\b|优于|相比|对比|基线"),
+        ("方法采用", r"\b(?:we (?:also )?(?:use[d]?|adopted|adopt|follow|employed|employ|apply|build on)|we (?:are )?based on|using|following the)\b|采用|基于|沿用|使用了"),
+        ("研究背景", r"\b(?:prior|previous|recent|related|earlier) (?:work|studies|research|methods)|\b(?:proposed|introduced|showed|demonstrated|have become|has been used|have been used|have since|forms the foundation)\b|已有研究|相关工作|曾提出|研究表明"),
+    ]
+    for name, pattern in patterns:
+        if re.search(pattern, sentence, re.I):
+            return name

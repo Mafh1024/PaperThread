@@ -354,3 +354,22 @@ h3 svg {
     gap: 0;
   }
 }
+
+.directions {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  max-width: calc(100% - 32px);
+  gap: 6px;
+}
+.directions button, .directions select, .usage {
+  color: #274354;
+  background: #f7fbff;
+  padding: 7px;
+  border-radius: 8px;
+  font-size: 13px;
+  border: 1px solid #dbe6ee;
+}
+.directions button[aria-pressed=true] { box-shadow: inset 0 0 0 2px currentColor; }

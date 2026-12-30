@@ -24,7 +24,7 @@ import {
   Tags,
   Users,
 } from '@lucide/vue'
-import { buildGraph, indexPapers, layers } from './graph'
+import { buildGraph, indexPapers, layers, intents } from './graph'
 
 const props = defineProps({ dataset: Object })
 defineEmits(['back'])
@@ -108,13 +108,18 @@ function toggleRotation() {
   rotating.value = !rotating.value
   viewer.setIdleRotate(rotating.value)
 }
-function open(id) {
+const direction = ref(''), purpose = ref(''), path = ref([])
+function open(id, remember = true) {
   if (!id) return
+  if (center.value !== id) {
+    if (remember) path.value.push(center.value)
+    direction.value = purpose.value = ''
+  }
   query.value = ''
   panel.value?.scrollTo(0, 0)
   center.value = id
   selected.value = ''
-  graph.value = buildGraph(data.value, id)
+  graph.value = buildGraph(data.value, id, null, direction.value, purpose.value)
   const issues = viewer.setData(graph.value)
   if (issues.length) console.warn(issues)
   reset(0)
@@ -124,7 +129,7 @@ function pick(id) {
   if (mode.value && mode.value !== layer) show(layer)
   if (graph.value.nodes.some((n) => n.id === id)) viewer.select(id)
   else {
-    graph.value = buildGraph(data.value, center.value, id)
+    graph.value = buildGraph(data.value, center.value, id, direction.value, purpose.value)
     viewer.setData(graph.value)
     reset(0)
     viewer.select(id)
@@ -150,6 +155,25 @@ onMounted(async () => {
       secondaryScale: 0.85,
       idleRotate: false,
       labels: { mode: 'always', maxWidth: 145 },
+    })
+    // kgstrata 每帧重建样式，按原始引用边的用途覆盖线色。
+    viewer.use({
+      name: 'citation-intent',
+      install(ctx) {
+        ctx.overlay({
+          needsFrame: () => false,
+          paint(looks) {
+            if (!ctx.model) return
+            ctx.model.edgeTag.forEach((tag, i) => {
+              if (!intents[tag]) return
+              const edge = looks.edges[i]
+              edge.colorA = edge.colorB = intents[tag]
+              edge.width = Math.max(edge.width, 2)
+              edge.alpha = Math.max(edge.alpha, 0.8)
+            })
+          },
+        })
+      },
     })
     viewer.on('select', ({ node }) => {
       selected.value = node?.id || ''
@@ -238,6 +262,22 @@ onUnmounted(() => {
             <b>{{ graph.nodes.filter((n) => n.layer === l.id).length }}</b>
           </button>
         </div>
+        <div class="directions" v-if="!mode || mode === 'paper'">
+                  <button v-if="path.length" @click="open(path.pop(),false)">← {{ t('上一步','Back') }}</button>
+                  <select v-if="data.papers[center].incoming.length" v-model="direction"
+                    @change="purpose='';open(center)" :aria-label="t('引用方向','Direction')">
+                    <option value="">{{ t('综合','Both') }}</option>
+                    <option value="refs">{{ t('参考文献','References') }}</option>
+                    <option value="incoming">{{ t('后续研究','Citing papers') }}</option>
+                  </select>
+                  <template v-if="center===data.center && data.papers[center].refs.some(id=>data.papers[id].uses?.length)">
+                    <button v-for="(color,name) in intents" :key="name" :aria-pressed="purpose===name"
+                      :disabled="!data.papers[center].refs.some(id=>data.papers[id].uses?.some(u=>u.name===name))"
+                      :style="{color}" @click="purpose=purpose===name?'':name;direction='';open(center)">
+                      ● {{ t(name, {'研究背景':'Background','方法采用':'Method','结果对比':'Comparison'}[name]) }}
+                    </button>
+                  </template>
+                </div>
         <div class="tools">
           <button :title="t('重置视角', 'Reset view')" @click="reset()">
             <RotateCcw :size="18" />
@@ -316,6 +356,15 @@ onUnmounted(() => {
         </div>
       </template>
       <h2 v-else>{{ data.names[current] }}</h2>
+      <div v-if="paper?.uses?.length" class="usage">
+        <span v-for="u in paper.uses" :key="u.name" :style="{color:intents[u.name]}">{{ u.name }} × {{ u.count }}　</span>
+      </div>
+      <details v-if="paper?.contexts?.length">
+        <summary>{{ t('查看正文引用','Citation contexts') }}</summary>
+        <p v-for="(h,i) in paper.contexts" :key="i">
+          {{ h.intent }} · {{ h.page ? 'p. ' + h.page : h.section }}　{{ h.text }}
+        </p>
+      </details>
       <h3>{{ t('图中相关论文', 'Related papers') }} · {{ related.length }}</h3>
       <button class="row" v-for="n in related" :key="n.id" @click="pick(n.id)">
         <span>{{ relation(n.id) }}</span>{{ data.papers[n.id].title }}
