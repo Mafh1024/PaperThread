@@ -38,7 +38,8 @@ const center = ref(props.dataset?.center || 'W2963341956'),
   selected = ref(''),
   rotating = ref(false)
 let viewer,
-  ids = []
+  ids = [],
+  restorePixelRatio
 const current = computed(() => selected.value || center.value)
 const paper = computed(() => data.value?.papers[current.value])
 const results = computed(() => {
@@ -142,6 +143,14 @@ onMounted(async () => {
       props.dataset || (await (await fetch('./papers.json')).json())
     ids = indexPapers(sample)
     data.value = sample
+    if (navigator.userAgent.includes('Windows') && window.devicePixelRatio > 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+      Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true })
+      restorePixelRatio = () =>
+        descriptor
+          ? Object.defineProperty(window, 'devicePixelRatio', descriptor)
+          : delete window.devicePixelRatio
+    }
     viewer = new Strata(host.value, {
       theme: { scheme: palette.value },
       locale: document.documentElement.lang,
@@ -167,6 +176,7 @@ onMounted(async () => {
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', syncFull)
   viewer?.dispose()
+  restorePixelRatio?.()
 })
 </script>
 

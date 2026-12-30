@@ -12,6 +12,11 @@ const source = app.isPackaged && existsSync(sourceConfig) ? readFileSync(sourceC
 const dev = !app.isPackaged || Boolean(source)
 const win = process.platform === 'win32'
 const root = source || app.getAppPath()
+// Windows AMD iGPU driver TDR (LiveKernelEvent 141) can black-screen the desktop under 3D graph load.
+if (win && process.env.PT_HARDWARE_GL !== '1') {
+  app.commandLine.appendSwitch('use-angle', 'swiftshader')
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+}
 let window, service, vite, timer
 let quitting = false
 
