@@ -26,6 +26,7 @@ from .sources import (
     CrossRefClient,
     OpenAlexClient,
     SemanticScholarClient,
+    SourceUnavailable,
     full,
     reason,
 )
@@ -332,9 +333,16 @@ async def analyze(job, query, data, links, k, online, progress, f):
     merge(root, {"urls": links})
     refs = root.pop("refs", [])
 
+    unavailable = set()
+
     async def attempt(label, call, seconds=12):
         try:
             return await asyncio.wait_for(call, seconds)
+        except SourceUnavailable as e:
+            host_key = str(e).split(" ", 1)[0]
+            if host_key not in unavailable:
+                unavailable.add(host_key)
+                errors.append(f"{host_key} 暂时不可用（限流/配额冷却），本次分析已跳过该来源")
         except Exception as e:
             errors.append(label + " · " + reason(e))
 
@@ -436,8 +444,10 @@ async def analyze(job, query, data, links, k, online, progress, f):
             await enrich(p, ArxivClient(), 20)
         if not p.get("abstract"):
             await enrich(p, OpenAlexClient(), 20)
-        if not p.get("abstract") and not p.get("openalex") and (p.get("doi") or latin_title(p)):
-            # 纯中文无 DOI 题名在 OpenAlex 未命中后，Crossref 题名检索多无收录且耗时较长。
+        if not p.get("abstract") and not p.get("openalex") and (
+            p.get("doi") or latin_title(p) or f.is_blocked("api.openalex.org")
+        ):
+            # 纯中文无 DOI 题名默认省去 Crossref 慢查；OpenAlex 熔断不可用时放开兜底尝试。
             await enrich(p, CrossRefClient(), 20)
             if p.get("doi"):
                 await enrich(p, OpenAlexClient(), 20)
@@ -477,6 +487,15 @@ async def analyze(job, query, data, links, k, online, progress, f):
         failures = await clean_references_deepseek(refs)
         if failures:
             errors.append(f"DeepSeek 书目清洗有 {failures} 批失败，对应条目沿用本地解析字段")
+    if online and not retry:
+        # 自带 arXiv ID 的书目先批量精确拉取元数据与摘要（几十条只占 1 次 arXiv 请求槽），避免逐条 3.1s 限速排队超时。
+        arxiv_ids = [r["arxiv"] for r in refs if r.get("raw") and r.get("arxiv")]
+        if arxiv_ids:
+            by_arxiv = await attempt("arXiv 批量书目", ArxivClient().batch_ids(f, arxiv_ids), 60) or {}
+            for r in refs:
+                row = by_arxiv.get(r.get("arxiv"))
+                if row and not r.get("abstract"):
+                    merge(r, row)
     save("parsed", job, dict(root=root, refs=refs))
     if online:
         todo = [

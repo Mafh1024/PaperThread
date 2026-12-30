@@ -242,8 +242,8 @@ def reference(raw, n):
     # 去掉卷期页码后的回引页码列表（如 2024. 2, 5, 12），避免干扰年份和题名。
     raw = re.sub(r"(\b(?:19|20)\d{2}\.)\s+\d+(?:,\s*\d+)+\s*$", r"\1", raw)
     ytext = re.sub(r"\[\s*(?:19|20)\d{2}\s*[-–]\s*\d{1,2}\s*[-–]\s*\d{1,2}\s*\]", " ", raw)
+    ytext = re.sub(r"arxiv\s*:\s*" + ARX, " ", ytext, flags=re.I)
     ytext = re.sub(ARX, " ", ytext)
-    ytext = re.sub(r"arxiv\s*:\s*[^\s,]+", " ", ytext, flags=re.I)
     years = re.findall(r"(?<![\d/:–-])((?:19|20)\d{2})(?![\d–-]|\.\d)", ytext)
     year = int(years[-1]) if years else None
 

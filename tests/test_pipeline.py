@@ -466,6 +466,13 @@ def test_reference_fields_aps_and_gb():
     )
     assert vi["year"] == 2020 and vi["arxiv"] == "2010.11929"
 
+    pre = reference(
+        "Giacomelli E L, et al. “An optimal lower bound for the Fermi gas”. In: arXiv preprint arXiv:2410.08904 (2024).",
+        4,
+    )
+    assert pre["year"] == 2024 and pre["arxiv"] == "2410.08904"
+    assert pre["title"] == "An optimal lower bound for the Fermi gas"
+
 
 def test_select_reference_surname_first_initials():
     from backend.papers import reference, select_reference
@@ -592,3 +599,90 @@ def test_deepseek_ref_cleaning_failure_keeps_local(monkeypatch):
     refs = [dict(raw="Jane Doe. A real paper about graphs. 2021.", title="A real paper about graphs", year=2021)]
     assert asyncio.run(clean_references_deepseek(refs)) == 1
     assert refs[0]["title"] == "A real paper about graphs"
+
+
+def test_fetch_fuses_long_openalex_budget_429(local):
+    import time
+    from backend.sources import SourceUnavailable
+
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "58360"},
+            json={"error": "Rate limit exceeded", "reason": "daily_budget"},
+        )
+
+    async def run():
+        t0 = time.monotonic()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            f = Fetch(client)
+            for _ in range(3):
+                try:
+                    await f.get("https://api.openalex.org/works", {"search": "U-Net"})
+                    raise AssertionError("should have raised SourceUnavailable")
+                except SourceUnavailable:
+                    pass
+        return time.monotonic() - t0
+
+    elapsed = asyncio.run(run())
+    assert elapsed < 2 and len(calls) == 1
+
+
+def test_fetch_paces_slots_without_blocking_requests(local):
+    import time
+
+    async def handler(req):
+        await asyncio.sleep(0.3)
+        return httpx.Response(200, text="ok")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            f = Fetch(client)
+            t0 = time.monotonic()
+            # Crossref 间隔 0.2s，10 个并发总耗时应远小于旧版全程串行锁的 10*0.3+9*0.2=4.8s
+            await asyncio.gather(*(f.get("https://api.crossref.org/works", {"q": i}) for i in range(10)))
+            return time.monotonic() - t0
+
+    assert asyncio.run(run()) < 3.0
+
+
+def test_arxiv_batch_ids_and_slot_release(local):
+    atom = """<?xml version="1.0"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/1706.03762v5</id>
+        <published>2017-06-12T17:57:34Z</published>
+        <title>Attention Is All You Need</title>
+        <summary>Transformer paper abstract.</summary>
+        <author><name>Ashish Vaswani</name></author>
+      </entry>
+    </feed>"""
+    requests_seen = []
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda req: requests_seen.append(str(req.url)) or httpx.Response(200, text=atom))
+        ) as client:
+            f = Fetch(client)
+            rows = await ArxivClient().batch_ids(f, ["1706.03762", "1706.03762"])
+            assert list(rows) == ["1706.03762"] and rows["1706.03762"]["year"] == 2017
+            assert rows["1706.03762"]["abstract"] == "Transformer paper abstract."
+            assert len(requests_seen) == 1 and "id_list=1706.03762" in requests_seen[0]
+
+            # 预约很远的时间槽后取消（模拟上层排队超时），未用槽位必须回收而不叠加额外间隔
+            f.next["api.crossref.org"] = time.monotonic() + 30
+            expected_slot = f.next["api.crossref.org"]
+            task = asyncio.create_task(f.get("https://api.crossref.org/works", {"q": "never-sent"}))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            assert expected_slot - 1 < f.next["api.crossref.org"] <= expected_slot + 0.05
+
+    import time
+    asyncio.run(run())

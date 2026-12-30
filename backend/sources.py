@@ -26,65 +26,106 @@ def pdf_path(url):
     return Path(".pdf-cache") / (key(url) + ".pdf")
 
 
+class SourceUnavailable(RuntimeError):
+    """上游数据源因配额耗尽或持续限流进入熔断冷却，调用方应快速跳过而非逐条等待。"""
+
+
 class Fetch:
     def __init__(self, client):
         self.client = client
         self.locks = {}
         self.next = {}
         self.backoff = {}
+        self.blocked = {}
+
+    def is_blocked(self, host):
+        return self.blocked.get(host, 0) > time.monotonic()
+
+    @staticmethod
+    def _interval(host):
+        if host.endswith("arxiv.org"):
+            return 3.1
+        if "semanticscholar" in host:
+            return 1.0
+        return 0.2
+
+    async def _reserve_slot(self, host):
+        """锁内只分配请求发出时间槽，HTTP 请求在锁外并发执行，遵守域名间隔但不互相堵死。"""
+        lock = self.locks.setdefault(host, asyncio.Lock())
+        async with lock:
+            if (until := self.blocked.get(host, 0)) > time.monotonic():
+                raise SourceUnavailable(f"{host} 限流冷却中，剩余 {int(until - time.monotonic())} 秒")
+            slot = max(time.monotonic(), self.next.get(host, 0))
+            self.next[host] = slot + self._interval(host)
+        return slot
+
+    async def _release_slot(self, host, slot):
+        """协程在发出请求前被取消（如上层排队超时）时，回收未使用的时间槽，避免幽灵预约越推越远。"""
+        async with self.locks.setdefault(host, asyncio.Lock()):
+            if self.next.get(host, 0) >= slot + self._interval(host):
+                self.next[host] = max(time.monotonic(), slot)
+
 
     async def get(self, url, params=None, headers=None, pdf=False):
         host = urlsplit(url).hostname
         cache = key([url, params, "parser6"] if pdf else [url, params])
-        async with self.locks.setdefault(host, asyncio.Lock()):
-            if (v := read("pdf" if pdf else "response", cache, 86400)) is not None:
-                return v
-            for attempt in range(2):
-                await asyncio.sleep(max(0, self.next.get(host, 0) - time.monotonic()))
-                self.next[host] = time.monotonic() + (
-                    3.1
-                    if host.endswith("arxiv.org")
-                    else 1
-                    if "semanticscholar" in host
-                    else 0.2
-                )
-                try:
-                    async with self.client.stream(
-                        "GET", url, params=params, headers=headers
-                    ) as r:
-                        if r.status_code in (429, 500, 502, 503, 504):
-                            delay = min(30, self.backoff.get(host, 0.5) * 2)
-                            self.backoff[host] = delay
-                            retry = r.headers.get("Retry-After", "")
-                            if retry.isdigit():
-                                delay = max(delay, int(retry))
-                            self.next[host] = max(self.next[host], time.monotonic() + delay)
-                            if not attempt:
-                                continue
-                        else:
-                            self.backoff.pop(host, None)
-                        r.raise_for_status()
-                        data = bytearray()
-                        async for block in r.aiter_bytes():
-                            data.extend(block)
-                            if len(data) > 25 * 1024**2:
-                                raise ValueError("文件超过 25 MB")
-                    if pdf:
-                        if not data.startswith(b"%PDF"):
-                            raise ValueError("非 PDF")
-                        value = LocalFallback.parse(bytes(data))
-                        path = pdf_path(url)
-                        path.parent.mkdir(exist_ok=True)
-                        path.write_bytes(data)
-                        value["sources"] = [url]
+        if (v := read("pdf" if pdf else "response", cache, 86400)) is not None:
+            return v
+        for attempt in range(2):
+            slot = await self._reserve_slot(host)
+            try:
+                await asyncio.sleep(max(0, slot - time.monotonic()))
+            except BaseException:
+                await self._release_slot(host, slot)
+                raise
+            try:
+                async with self.client.stream(
+                    "GET", url, params=params, headers=headers
+                ) as r:
+                    if r.status_code in (429, 500, 502, 503, 504):
+                        delay = min(30, self.backoff.get(host, 0.5) * 2)
+                        self.backoff[host] = delay
+                        retry = r.headers.get("Retry-After", "")
+                        retry_sec = int(retry) if retry.isdigit() else 0
+                        # 日配额耗尽等长冷却（如 OpenAlex Retry-After 数小时）立即熔断，避免每条文献空等退避再被上层超时掐断。
+                        if r.status_code == 429 and retry_sec > 60:
+                            self.blocked[host] = time.monotonic() + min(retry_sec, 3600)
+                            self.next.pop(host, None)
+                            raise SourceUnavailable(f"{host} 配额耗尽或长期限流（Retry-After {retry_sec}s），本次分析熔断跳过")
+                        if r.status_code == 429 and attempt == 1:
+                            # 连续两次 429 说明当前出口 IP 被限流，短熔断 120 秒。
+                            self.blocked[host] = time.monotonic() + 120
+                            raise SourceUnavailable(f"{host} 连续触发 429 限流，短熔断 120 秒")
+                        if retry_sec:
+                            delay = max(delay, min(retry_sec, 60))
+                        async with self.locks.setdefault(host, asyncio.Lock()):
+                            self.next[host] = max(self.next.get(host, 0), time.monotonic() + delay)
+                        if not attempt:
+                            continue
                     else:
-                        value = data.decode()
-                    save("pdf" if pdf else "response", cache, value)
-                    return value
-                except httpx.TransportError:
-                    if attempt:
-                        raise
-                    await asyncio.sleep(1)
+                        self.backoff.pop(host, None)
+                    r.raise_for_status()
+                    data = bytearray()
+                    async for block in r.aiter_bytes():
+                        data.extend(block)
+                        if len(data) > 25 * 1024**2:
+                            raise ValueError("文件超过 25 MB")
+                if pdf:
+                    if not data.startswith(b"%PDF"):
+                        raise ValueError("非 PDF")
+                    value = LocalFallback.parse(bytes(data))
+                    path = pdf_path(url)
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(data)
+                    value["sources"] = [url]
+                else:
+                    value = data.decode()
+                save("pdf" if pdf else "response", cache, value)
+                return value
+            except httpx.TransportError:
+                if attempt:
+                    raise
+                await asyncio.sleep(1)
 
     async def json(self, *args, **kwargs):
         import json
@@ -107,6 +148,25 @@ class ArxivClient:
         if params.get("max_results") == 5:
             return select_reference(p, [self.entry(e) for e in entries if e.findtext("{*}title") != "Error"])
         return self.entry(entries[0] if entries else None)
+
+    async def batch_ids(self, f, arxiv_ids):
+        """按 arXiv ID 批量精确拉取（一次最多 40 个），替代逐条排队查 ID。"""
+        result = {}
+        unique_ids = list(dict.fromkeys(x for x in arxiv_ids if x))
+        for i in range(0, len(unique_ids), 40):
+            group = unique_ids[i : i + 40]
+            xml = await f.get(
+                "https://export.arxiv.org/api/query",
+                {"id_list": ",".join(group), "max_results": len(group)},
+            )
+            for e in ElementTree.fromstring(xml).findall("{*}entry"):
+                try:
+                    row = self.entry(e)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if row.get("arxiv"):
+                    result[row["arxiv"]] = row
+        return result
 
     @staticmethod
     def entry(e):
@@ -167,7 +227,10 @@ class SemanticScholarClient:
             headers={"x-api-key": os.environ["S2_KEY"]} if os.getenv("S2_KEY") else {},
         )
         if not id:
-            d = d["data"][0]
+            rows = d.get("data") or []
+            if not rows:
+                return None
+            d = rows[0]
         return dict(
             **semantic(d),
             refs=[
@@ -241,11 +304,14 @@ class OpenAlexClient:
 class CrossRefClient:
     async def lookup(self, f, p):
         doi = p.get("doi")
+        query_text = p.get("raw")[:400] if p.get("raw") else p["title"]
+        params = {} if doi else {"query.bibliographic": query_text, "rows": 5 if p.get("raw") else 1}
+        # Crossref 官方 polite pool：带 mailto 的请求走独立通道，延迟与限流阈值更友好。
+        params["mailto"] = os.getenv("CROSSREF_MAILTO", "paperthread@users.noreply.github.com")
         d = (
             await f.json(
-                "https://api.crossref.org/works"
-                + ("/" + quote(doi, safe="") if doi else ""),
-                {} if doi else {"query.bibliographic": p["title"], "rows": 5 if p.get("raw") else 1},
+                "https://api.crossref.org/works" + ("/" + quote(doi, safe="") if doi else ""),
+                params,
             )
         )["message"]
         if not doi:
