@@ -48,11 +48,22 @@ npm run desktop:setup
 
 - `GET /api/search?q=深度学习&topic=true` 并行检索四个平台的首批候选，合并去重后按 75% 相关性（标题匹配和来源排名）与 25% 对数被引量排序。未返回被引量的记录不加被引分。筛选数量仅代表本批，平台被引统计口径可能不同。
 - `GET /api/paper/{id}` 可在排队和分析期间读取已有题录和书目，尚无题录时返回 409。通过 `GET /api/reading` 获取本地阅读记录。参考文献先显示 10 条，缺少稳定地址时跳转到 Google Scholar 题名检索。右上角打开以当前论文为中心的三层图谱。
-- `GET /api/pdf/{id}` 下载取得的开放全文，缓存于 .pdf-cache。用户上传的原始文件仅在本次页面中通过浏览器临时地址下载。没有可用全文时仅展示已有来源。
+### 内置 PDF 阅读器与本地原件
+
+软件内嵌 **Zotero 官方开源阅读器（`zotero/reader` 的 web 构建版，基于 pdf.js，AGPL-3.0）** 作为内置 PDF 阅读器，用户无需安装 Zotero 桌面软件或登录账号。
+
+- **原件落盘**：上传 PDF 时原件会持久保存到本地数据目录 `pdfs/{任务ID}.pdf`（桌面版即 `%APPDATA%\PaperThread\pdfs`，开发版与 SQLite 同目录；可用环境变量 `PT_PDF_DIR` 覆盖），采用临时文件原子替换写入。重试任务会同步复制原件。
+- **软件内直接阅读**：论文详情页在有本地原件（或可用开放全文 PDF）时显示绿色主按钮「阅读 PDF」，点击在应用内弹出 Zotero 阅读器，支持缩略图/大纲侧栏、全文搜索、缩放与适宽、页码跳转、高亮/下划线/批注便签、文字选中复制、阅读位置记忆（按任务保存在浏览器 localStorage）。阅读器内滚动/鼠标键盘活动会回传父页面，计入「我的文献」的有效阅读时长并推动自动阅读进度。
+- **本地优先与 Range**：`GET /api/pdf/{id}` 优先返回本地保存的用户原件（不依赖后台分析是否完成、不受外部域名白名单限制），支持 HTTP Range 分段请求（200/206/416）与 `?download=true` 下载；本地无原件时再回退 `.pdf-cache` 中的开放全文（OA）。`GET /api/paper/{id}` 返回 `has_local_pdf` 供前端判断。
+- **补传与更换原件**：早期未落盘原件的旧任务显示「补传原文 PDF」按钮；点击选择本地 PDF 后通过 `POST /api/jobs/{id}/pdf` 关联到原任务并自动打开阅读器，**不会重跑分析，也不会改动已有的标签、分组、备注、重要度和置顶状态**。已有原件时按钮变为「更换原文」。不再把本地论文的查看入口指向外部搜索。
+- **批注持久化**：`GET/PUT /api/pdf/{id}/annotations` 按任务把批注保存到本地数据库 `pt_records`（`kind='annot'`），重启或从收藏/历史重进后自动恢复。桥接页 `public/zreader/host.html` 将阅读器增量回调 `onSaveAnnotations`（变更子集）与 `onDeleteAnnotations`（ID 数组）合并为全量快照，通过串行 Promise 队列顺序上传，避免并发覆盖丢数据。
+
+第三方组件说明：`public/zreader/` 存放 Zotero Reader 官方 CI 预构建的 web 产物（已附 AGPL-3.0 许可证全文 `COPYING`），随仓库提交以便 Mac/Windows 直接 `npm run build` 和 `desktop:pack` 而无需各自编译 pdf.js。桥接页 `public/zreader/host.html` 为本项目自维护文件。以后如需升级官方阅读器产物，执行 `node scripts/sync-reader.mjs [commitSha]`（需能访问 S3；脚本会自动保留自维护的 `host.html`，升级后建议复测批注回调签名）。
 
 ### 单篇论文操作
 
-- 在「查看原文」旁点击「加入我的文献」。收藏按本地任务保存，重新分析会产生新任务。移出后仍可在阅读历史打开。接口为 `PUT /api/collection/{id}?saved=true` 或 `false`，列表为 `GET /api/reading?saved=true`。
+- 在「查看原文」旁点击「加入我的文献」。收藏按本地任务保存，重新分析会产生新任务。删除后仍可在阅读历史打开。接口为 `PUT /api/collection/{id}?saved=true` 或 `false`，列表为 `GET /api/reading?saved=true`。
+- 「我的文献」采用白底绿强调的表格视图，展示原文标题、译文标题（支持 DeepSeek 翻译或手动编辑）、类目、标签、阅读状态、重要度（0–5 悬停在徽标右侧竖排弹出菜单选择，也可点击）、备注、阅读进度（只读自动估算，不提供手动滑块或数值输入；在论文详情页窗口可见、聚焦且近 60 秒内有操作才累计有效阅读秒数，后端按正文篇幅估算目标时长并封顶 95%，标记「已读」为 100%、改回「未读」清零重计）、阅读时间与上传时间。自动进度接口为 `POST /api/reading/{id}/progress`（请求体 `{seconds}`，服务端按墙上时间防重复累加），打开论文接口 `POST /api/reading/{id}/open` 会将未读自动转为在读；`PATCH /api/library/{id}` 不再接受手动 `progress` 字段。顶部「管理分组」弹窗支持新增、重命名、删除分组；页面标题处为分组下拉框（默认「所有」，也可选具体分组只显示该组文献）。每行操作栏提供「移动到」（切换分组）、「置顶」（在「所有」和所在分组同时置顶）、「删除」（移出我的文献，保留阅读历史）。删除分组不会删除论文，组内文献仍保留在「所有」。分组接口为 `GET/POST/PATCH/DELETE /api/groups`，元数据更新接口为 `PATCH /api/library/{id}`（支持 `group`、`pinned` 等字段）。「阅读历史」按今天、昨天、近7天、更早分组，支持单条清除和二次确认清空。
 - 有贡献摘录时，原文下方显示页码、章节和可核对的同句引用。原书目编号与模型重点卡片编号 [R1] 分开。已配置模型且联网归纳成功才显示 AI 解读。
 - 参考文献按引用句中的中英文措辞标注蓝色研究背景、绿色方法采用、橙色结果对比。同一篇可有多个用途，计数按篇去重，标签次数按引用出现次数。规则可能漏标或误判，点开正文核对。文献摘要按已有数据展示。标题打开外部来源，「阅读详情」在应用内联网分析，左上角返回。
 - 分析完成且有 OpenAlex ID 或 DOI 时可展开「后续研究」。`GET /api/followups/{id}?latest=false&page=1` 按被引量或最新发表查询，每页 10 条。点击标题进入该论文，返回可继续浏览。展开会向 OpenAlex 发送文献标识。
@@ -98,7 +109,7 @@ npm run dev -- --port 5186
 
 Vue 3、[kgstrata](https://github.com/iiwish/kgstrata) 和 Three.js 共用同一画布。样本入口读取 public/papers.json，无需启动数据库。数据来自本地 PaperThread 的 OpenAlex 样本，保留论文和作者 ID。更新快照时，可对已启动的同结构数据库执行 `python3 scripts/export.py -u 用户名 -p`，其他 MySQL 客户端连接选项可一并传入。
 
-Windows 桌面端默认将 WebGL 交给 SwiftShader 软件渲染并将画布像素比封顶为 1（UI 合成不变），规避部分 AMD 核显驱动（`amdkmdag.sys`）在 3D 图谱下触发 LiveKernelEvent 141 导致全屏黑屏、壁纸/覆盖层软件连带退出的问题；画布在静置时不重复绘制。显卡驱动正常、希望改用硬件 WebGL 的用户，可在启动前设置环境变量 `PT_HARDWARE_GL=1`。
+Windows 桌面端默认将 WebGL 交给 SwiftShader 软件渲染、普通界面交给 CPU 合成（`disable-gpu-compositing`）并将画布像素比封顶为 1，既规避部分 AMD 核显驱动（`amdkmdag.sys`）在 3D 图谱下触发 LiveKernelEvent 141 导致全屏黑屏、壁纸/覆盖层软件连带退出的问题，又避免单独使用 SwiftShader 时界面呈现深灰块的问题；画布在静置时不重复绘制。显卡驱动正常、希望改用硬件 WebGL 的用户，可在启动前设置环境变量 `PT_HARDWARE_GL=1`。若安装后窗口纯白/纯深灰但标题正常，请检查安装目录是否缺少 `d3dcompiler_47.dll`、`vulkan-1.dll` 或 `resources/service/_internal` 下的 MSVC 运行库 DLL：360 安全卫士实时防护会在后台隔离这些文件（即使关闭 360 主界面，其主动防御服务仍在运行），需将整个安装目录 `Programs\paperthread` 加入 360 信任区后再运行安装包。
 
 - 输入标题、OpenAlex 论文 ID、关键词或作者，选择搜索结果更换中心。点击图中节点查看详情，选中论文可继续以它为中心探索。
 - 上层展示关键词共现，中层展示论文引用，下层展示作者合作。跨层表示主题和署名。右侧“引用 →”表示当前论文引用该行论文，“被引 ←”表示该行论文引用当前论文。
