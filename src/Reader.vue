@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, shallowRef } from 'vue'
 import {
-  LibraryBig, History,
+  LibraryBig, History, Globe,
   Search,
   Plus,
   ArrowLeft,
@@ -12,17 +12,37 @@ import {
   LoaderCircle,
   ExternalLink,
 } from '@lucide/vue'
+import Platforms from './Platforms.vue'
 import Results from './Results.vue'
 import { intents } from './graph'
 import Graph from './App.vue'
 
+const icons = { '上传 PDF': Plus, 我的文献: LibraryBig, 阅读历史: History, 文献搜索: Search, 知识图谱: Network, 平台聚合: Globe }
+const savedRail = window.platformTabs?.loadRail?.() || JSON.parse(localStorage.getItem('rail') || '[]')
+const rail = ref([...new Set([...savedRail, ...Object.keys(icons)])].filter(name => icons[name]))
+let dragging
+function moveButton(name) {
+  if (!dragging || dragging === name) return
+  const index = rail.value.indexOf(name)
+  rail.value.splice(rail.value.indexOf(dragging), 1)
+  rail.value.splice(index, 0, dragging)
+  if (window.platformTabs?.saveRail) window.platformTabs.saveRail([...rail.value])
+  else localStorage.setItem('rail', JSON.stringify(rail.value))
+}
+function choose(name) {
+  if (name === '上传 PDF') picker.value.click()
+  else if (name === '知识图谱') openGraph(!paper.value)
+  else navigate(name)
+}
+const visited = ref(false)
 const shelf = ref('文献搜索')
 const recent = ref([])
 const ready = ref(false)
 async function navigate(name) {
   clearReport()
   shelf.value = name
-  if (name !== '文献搜索') {
+  if (name === '平台聚合') visited.value = true
+  else if (name !== '文献搜索') {
     recent.value = []
     try {
       recent.value = await (await fetch('/api/reading?saved=' + (name === '我的文献'))).json()
@@ -64,6 +84,22 @@ function uses(x) {
     }))
     .filter((x) => x.count)
     .sort((a, b) => b.count - a.count)
+}
+const generating = ref(false)
+async function analyzeContributions() {
+  const id = job.value
+  generating.value = true
+  error.value = ''
+  try {
+    const response = await fetch('/api/contributions/' + id, { method: 'POST' })
+    const data = await response.json()
+    if (!response.ok) throw Error(data.detail)
+    if (job.value === id) paper.value = { ...paper.value, contributions: data }
+  } catch (e) {
+    if (job.value === id) error.value = e.message
+  } finally {
+    generating.value = false
+  }
 }
 async function collect() {
   const id = job.value
@@ -426,27 +462,12 @@ async function openGraph(sample = false) {
           /></svg
         ><span>PaperThread</span>
       </div>
-      <button
-        class="import"
-        aria-label="上传 PDF"
-        title="上传 PDF"
-        @click="picker.click()"
-      >
-        <Plus /><span>上传 PDF</span>
-      </button>
-      <button
-        title="文献搜索"
-        :class="{ chosen: shelf === '文献搜索' && !paper }"
-        @click="navigate('文献搜索')"
-      >
-        <Search /><span>文献搜索</span>
-      </button>
-      <button title="知识图谱" :disabled="!!paper && !ready" @click="openGraph(!paper)">
-        <Network /><span>知识图谱</span>
-      </button>
-      <button v-for="name in ['我的文献','阅读历史']" :key="name" :title="name"
-        :class="{ chosen: shelf === name && !paper }" @click="navigate(name)">
-        <component :is="name === '我的文献' ? LibraryBig : History" /><span>{{ name }}</span>
+      <button v-for="name in rail" :key="name" :title="name" :aria-label="name"
+        :class="{ import: name === '上传 PDF', chosen: shelf === name && !paper }"
+        :disabled="name === '知识图谱' && !!paper && !ready"
+        draggable="true" @dragstart="dragging = name" @dragend="dragging = null"
+        @dragover.prevent @drop.prevent="moveButton(name)" @click="choose(name)">
+        <component :is="icons[name]" /><span>{{ name }}</span>
       </button>
     </div>
     <input
@@ -474,7 +495,8 @@ async function openGraph(sample = false) {
         <button class="primary" @click="settings.close()">完成</button>
       </nav>
     </dialog>
-    <div class="workspace">
+    <Platforms v-if="visited" v-show="shelf === '平台聚合'" />
+    <div v-if="shelf !== '平台聚合'" class="workspace">
       <header>
         <button v-if="paper || results || trail.length" aria-label="返回" @click="goBack">
           <ArrowLeft :size="19" />
@@ -602,8 +624,29 @@ async function openGraph(sample = false) {
           >
           <span v-else>暂无开放 PDF</span>
         </nav>
-        <template v-if="paper.claims.length">
-          <h2>核心贡献 <span>作者原文摘录</span></h2>
+        <h2 v-if="ready || paper.claims.length">核心贡献</h2>
+        <div v-if="ready" class="uses">
+          <button class="link" :disabled="generating" @click="analyzeContributions">
+            {{ generating ? 'DeepSeek Flash 分析中…' : paper.contributions.length ? '重新分析' : '使用 DeepSeek Flash 分析' }}
+          </button>
+          <small>点击后将正文或摘要、参考文献题名和摘要发送给 DeepSeek</small>
+        </div>
+        <div class="note" v-for="(item,i) in paper.contributions" :key="i">
+          <strong>{{ i + 1 }} · {{ item.title }}</strong>
+          <p><small>作者原文　{{ item.quote.page ? '第 '+item.quote.page+' 页' : '摘要' }}</small></p>
+          <p>{{ item.quote.text }}</p>
+          <template v-if="item.related.length">
+            <small>相关参考文献 · AI 关联</small>
+            <div v-for="r in item.related" :key="r">
+              <button class="link" @click="explore(paper.refs[r])">
+                [{{ paper.refs[r].numbers?.[0] || r+1 }}] {{ paper.refs[r].title }} →
+              </button>
+            </div>
+          </template>
+          <p><small>AI 补充 · DeepSeek Flash</small></p>
+          <p>{{ item.explanation }}</p>
+        </div>
+        <template v-if="!paper.contributions.length && paper.claims.length">
           <div class="note" v-for="(claim, i) in paper.claims" :key="i">
             <small>{{ claim.page ? '第 ' + claim.page + ' 页 · ' : '' }}{{ claim.section }}</small>
             <p>{{ claim.text }}</p>

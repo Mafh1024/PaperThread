@@ -4,6 +4,7 @@ directories:
   output: release
 files:
   - desktop/main.cjs
+  - desktop/preload.cjs
   - '!node_modules/**'
 extraResources:
   - from: build/bin/service

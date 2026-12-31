@@ -213,6 +213,7 @@ def paper(id: str):
         **summary(p),
         saved=read("saved", id) is not None,
         claims=claims,
+        contributions=read("contributions", id) or [],
         synthesis=report.get("synthesis"),
         card_titles=[c["title"] for c in report.get("cards", [])],
         abstract=abstract,
@@ -282,3 +283,12 @@ async def followups(id: str, latest: bool = False, page: int = 1):
         raise
     except Exception as exc:
         raise HTTPException(502, "OpenAlex 暂时无法查询，请稍后重试") from exc
+
+
+@app.post("/api/contributions/{id}")
+async def contributions(id: str):
+    from .contributions import generate
+
+    items = await generate(result(id, "parsed"))
+    save("contributions", id, items)
+    return items

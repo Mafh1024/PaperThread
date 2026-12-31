@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, shell, Menu } = require('electron')
+const { app, BrowserWindow, dialog, shell, Menu, session, ipcMain } = require('electron')
 const { spawn, spawnSync } = require('node:child_process')
 const { watch, existsSync, readFileSync, writeFileSync, appendFileSync } = require('node:fs')
 const { join } = require('node:path')
@@ -133,13 +133,53 @@ async function launch() {
       }, 400)
     })
     watch(join(root, 'desktop'), (_, file) => {
-      if (['main.cjs', 'server.py'].includes(file) && !quitting) {
+      if (['main.cjs', 'preload.cjs', 'server.py'].includes(file) && !quitting) {
         app.relaunch()
         app.quit()
       }
     })
   }
-  window = new BrowserWindow({ width: 1350, height: 900, autoHideMenuBar: !app.isPackaged })
+  window = new BrowserWindow({ width: 1350, height: 900, autoHideMenuBar: !app.isPackaged,
+    webPreferences: { webviewTag: true, preload: join(__dirname, 'preload.cjs') },
+  })
+  // 学术网站共享独立登录会话，不能访问应用的预加载脚本和 Node。
+  // 安装版每次启动的本地端口可能不同，站点清单按用户保存。
+  ipcMain.on('platform-list', (event, list, key) => {
+    const file = join(app.getPath('userData'), key === 'rail' ? 'rail.json' : 'platforms.json')
+    if (event.senderFrame !== window.webContents.mainFrame) return
+    try {
+      if (list === undefined) {
+        event.returnValue = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+      } else {
+        writeFileSync(file, JSON.stringify(list))
+        event.returnValue = true
+      }
+    } catch {
+      event.returnValue = false
+    }
+  })
+  const sites = session.fromPartition('persist:platforms')
+  sites.setPermissionRequestHandler((_, __, respond) => respond(false))
+  sites.setPermissionCheckHandler(() => false)
+  const web = address => /^https?:\/\//i.test(address)
+  window.webContents.on('will-navigate', (event, address) => {
+    if (new URL(address).origin !== new URL(url).origin) event.preventDefault()
+  })
+  window.webContents.on('will-attach-webview', (event, prefs, params) => {
+    if (!web(params.src) || params.partition !== 'persist:platforms') return event.preventDefault()
+    delete prefs.preload
+    Object.assign(prefs, { sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webviewTag: false, webSecurity: true, allowRunningInsecureContent: false })
+  })
+  window.webContents.on('did-attach-webview', (_, guest) => {
+    const guard = (event, address) => { if (!web(address)) event.preventDefault() }
+    guest.on('will-navigate', guard)
+    guest.on('will-redirect', guard)
+    guest.setWindowOpenHandler(({ url: address }) => {
+      if (web(address)) window.webContents.send('platform-tab', guest.id, address)
+      return { action: 'deny' }
+    })
+  })
   window.webContents.on('render-process-gone', (_, details) => {
     diagnostic('Renderer: ' + JSON.stringify(details))
     if (quitting) return

@@ -880,3 +880,22 @@ def test_forward_citations(monkeypatch):
     with TestClient(api.app) as client:
         data = client.get("/api/followups/a?latest=true&page=2").json()
         assert not data["more"] and data["items"][0]["openalex"] == "W34"
+
+
+def test_flash_original_quote_and_sparse_numbers(monkeypatch):
+    from backend.contributions import generate
+    import json
+
+    async def mock_post(self, url, **kwargs):
+        assert kwargs["json"]["model"] == "deepseek-flash"
+        answer = dict(contributions=[dict(title="方法", sentence=0, references=[9, 7], explanation="解读")])
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+    parsed = dict(root=dict(title="Study", abstract="Original text."),
+                  refs=[dict(title="B", numbers=[9]), dict(title="A", numbers=[2])])
+    item = asyncio.run(generate(parsed))[0]
+    assert item["quote"]["text"] == "Original text."
+    assert item["related"] == [1]
