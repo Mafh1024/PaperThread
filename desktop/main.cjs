@@ -1,12 +1,25 @@
 const { app, BrowserWindow, dialog, shell, Menu, session } = require('electron')
 const { spawn, spawnSync } = require('node:child_process')
-const { watch, existsSync, readFileSync, writeFileSync } = require('node:fs')
+const { watch, existsSync, readFileSync, writeFileSync, appendFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { createInterface } = require('node:readline')
 const { setTimeout: delay } = require('node:timers/promises')
 
 const { pathToFileURL } = require('node:url')
 const { createRequire } = require('node:module')
+// 保留本地诊断，渲染进程崩溃时用软件图形模式重启一次。
+const software = app.commandLine.hasSwitch('paperthread-software')
+if (software) {
+  app.commandLine.appendSwitch('use-angle', 'swiftshader')
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+}
+function diagnostic(message) {
+  try {
+    appendFileSync(join(app.getPath('userData'), 'desktop.log'), new Date().toISOString() + ' ' + message + '\n')
+  } catch (error) {
+    console.error(error)
+  }
+}
 const sourceConfig = join(app.getPath('userData'), 'source-folder.txt')
 const source = app.isPackaged && existsSync(sourceConfig) ? readFileSync(sourceConfig, 'utf8') : ''
 const dev = !app.isPackaged || Boolean(source)
@@ -28,6 +41,7 @@ function fail(error) {
   if (quitting || failed) return
   failed = true
   console.error(error)
+  diagnostic(String(error))
   if (source) writeFileSync(sourceConfig, '')
   dialog.showErrorBox('PaperThread 启动失败', String(error) + (source ? '\n已解除源码关联，下次打开将使用安装版。' : ''))
   app.quit()
@@ -174,6 +188,7 @@ async function launch() {
   })
   let recoveries = 0
   window.webContents.on('did-fail-load', (_, code, desc, failedUrl, isMainFrame) => {
+    diagnostic('Load: ' + code + ' ' + desc)
     if (!isMainFrame || code === -3 || quitting || window.isDestroyed()) return
     if (recoveries++ < 2) {
       setTimeout(() => {
@@ -184,9 +199,16 @@ async function launch() {
     }
   })
   window.webContents.on('render-process-gone', (_, details) => {
+    diagnostic('Renderer: ' + JSON.stringify(details))
     if (quitting || window.isDestroyed() || details.reason === 'clean-exit') return
-    if (recoveries++ < 2) window.webContents.reload()
-    else fail(`页面渲染异常退出（${details.reason}）`)
+    if (recoveries++ < 2) {
+      window.webContents.reload()
+    } else if (!software) {
+      app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== '--paperthread-software'), '--paperthread-software'] })
+      app.quit()
+    } else {
+      fail(`页面渲染异常退出（${details.reason}），请查看 desktop.log`)
+    }
   })
   window.webContents.setWindowOpenHandler(({ url: link }) => {
     if (link.startsWith('blob:') || link.startsWith(new URL(url).origin + '/api/pdf/'))

@@ -1,7 +1,7 @@
 name: Windows desktop
 on: workflow_dispatch
 permissions:
-  contents: read
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -32,8 +32,17 @@ jobs:
             Get-Process electron | Where-Object MainWindowTitle -Like 'PaperThread*' | ForEach-Object { taskkill /PID $_.Id /T /F }
           }
       - run: npm run desktop:pack
+      - name: Test packaged application
+        run: node desktop/smoke.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: PaperThread-Windows
           path: release/*.exe
           if-no-files-found: error
+      - name: Publish tested Windows installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "v$version" release/*.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PaperThread $version Windows" --notes "Windows 安装包已通过 GitHub Windows 环境的安装版导航、API 和图谱启动检查。"
