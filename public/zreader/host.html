@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN" dir="ltr" style="--sidebar-width: 240px; --split-view-size: 50%; --bottom-placeholder-height: 50px; --toolbar-placeholder-width: 0px">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PaperThread 原文阅读</title>
+  <link href="reader.css" rel="stylesheet" />
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #ffffff; }
+    #pt-loading {
+      position: fixed; inset: 0; z-index: 9999; background: #fff;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      font: 14px/1.6 system-ui, -apple-system, "Microsoft YaHei", sans-serif; color: #08776f;
+      gap: 10px;
+    }
+    #pt-loading.error { color: #b42318; padding: 24px; text-align: center; white-space: pre-wrap; }
+    #pt-loading .dot {
+      width: 26px; height: 26px; border-radius: 50%;
+      border: 3px solid #d6efea; border-top-color: #08776f;
+      animation: pt-spin 0.8s linear infinite;
+    }
+    @keyframes pt-spin { to { transform: rotate(360deg); } }
+    #a11yAnnouncement { position: absolute; left: -9999px; top: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  </style>
+  <script defer src="reader.js"></script>
+</head>
+<body class="sidebar-open">
+  <div id="pt-loading"><div class="dot"></div><div id="pt-loading-text">正在加载原文 PDF…</div></div>
+  <div id="reader-ui"></div>
+  <div id="split-view">
+    <div id="primary-view" class="primary-view"></div>
+    <div id="secondary-view" class="secondary-view"></div>
+  </div>
+  <div id="printContainer"></div>
+  <div id="a11yAnnouncement" aria-live="polite"></div>
+
+  <script>
+    window.addEventListener('DOMContentLoaded', function () {
+      const params = new URLSearchParams(location.search)
+      const job = params.get('job') || ''
+      const loadingEl = document.getElementById('pt-loading')
+      const loadingText = document.getElementById('pt-loading-text')
+
+      function post(msg) {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(msg, location.origin)
+          }
+        } catch (_) {}
+      }
+
+      function showError(msg) {
+        loadingEl.classList.add('error')
+        loadingEl.innerHTML = ''
+        const p = document.createElement('div')
+        p.textContent = msg
+        loadingEl.appendChild(p)
+        post({ type: 'pt-reader-error', message: msg })
+      }
+
+      if (!job) {
+        showError('缺少论文任务参数')
+        return
+      }
+
+      // 让 PaperThread 的「有效阅读时长 / 自动阅读进度」在 PDF 阅读期间也能持续累计
+      let lastActivitySent = 0
+      function sendActivity() {
+        const now = Date.now()
+        if (now - lastActivitySent > 3000) {
+          lastActivitySent = now
+          post({ type: 'pt-reader-activity' })
+        }
+      }
+      for (const ev of ['mousemove', 'mousedown', 'wheel', 'keydown', 'scroll']) {
+        window.addEventListener(ev, sendActivity, { passive: true, capture: true })
+      }
+      setInterval(() => {
+        // 窗口聚焦时周期性补一次活动信号，避免长时间停留在同一页纯阅读被判为离开
+        if (document.hasFocus() && document.visibilityState === 'visible') sendActivity()
+      }, 15000)
+
+      const apiBase = '/api/pdf/' + encodeURIComponent(job)
+
+      // 先确认本地原件接口可访问，再由 pdf.js 通过 URL + Range 流式加载
+      Promise.all([
+        fetch(apiBase, { headers: { Range: 'bytes=0-0' } }).then(async (r) => {
+          if (!r.ok) {
+            const d = await r.json().catch(() => ({}))
+            throw new Error(d.detail || '读取 PDF 失败（HTTP ' + r.status + '）')
+          }
+        }),
+        fetch(apiBase + '/annotations').then(async (r) => {
+          if (!r.ok) return []
+          const d = await r.json().catch(() => [])
+          return Array.isArray(d) ? d : (d && Array.isArray(d.annotations) ? d.annotations : [])
+        }),
+      ]).then(([_, initialAnnotations]) => {
+        // Zotero AnnotationManager 的 onSave 只传「变更子集」，onDelete 传「被删 ID 数组」。
+        // 在本地 Map 合并成全量，并用串行 Promise 队列上传快照，保证后一次写入一定是最新状态。
+        const annotMap = new Map()
+        for (const a of initialAnnotations) if (a && a.id) annotMap.set(a.id, a)
+
+        let persistChain = Promise.resolve()
+        let lastSavedCount = annotMap.size
+        function persist() {
+          const snapshot = []
+          for (const item of annotMap.values()) {
+            const copy = Object.assign({}, item)
+            delete copy.onlyTextOrComment
+            snapshot.push(copy)
+          }
+          lastSavedCount = snapshot.length
+          persistChain = persistChain
+            .catch(function () {})
+            .then(function () {
+              return fetch(apiBase + '/annotations', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(snapshot),
+              }).then(function (r) {
+                if (!r.ok) throw new Error('批注保存失败（HTTP ' + r.status + '）')
+                return true
+              })
+            })
+          return persistChain.catch(function (err) {
+            console.error('PaperThread annotation persist failed', err)
+            return false
+          })
+        }
+
+        // 页码记忆：记录每篇论文最后浏览位置，下次打开自动回到上次位置
+        const posKey = 'pt-reader-page:' + job
+        let savedPage = 1
+        try {
+          savedPage = Math.max(1, parseInt(localStorage.getItem(posKey) || '1', 10) || 1)
+        } catch (_) {}
+
+        let readerInstance = null
+        readerInstance = window.createReader({
+          type: 'pdf',
+          title: document.title || '原文 PDF',
+          data: { url: apiBase },
+          annotations: initialAnnotations,
+          readOnly: false,
+          authorName: '我',
+          colorScheme: 'light',
+          sidebarOpen: false,
+          sidebarView: 'thumbnails',
+          textSelectionAnnotationMode: 'highlight',
+          enableReadAloud: false,
+          onSaveAnnotations: function (changed) {
+            for (const a of changed || []) {
+              if (!a || !a.id) continue
+              const prev = annotMap.get(a.id) || {}
+              annotMap.set(a.id, Object.assign({}, prev, a))
+            }
+            return persist()
+          },
+          onDeleteAnnotations: function (ids) {
+            for (const id of ids || []) annotMap.delete(id)
+            persist()
+          },
+          onConfirm: function (title, text) {
+            return window.confirm(text || title)
+          },
+          onOpenLink: function (url) {
+            if (/^https?:/i.test(url || '')) window.open(url, '_blank', 'noopener')
+          },
+          onRequestPassword: function () {
+            try {
+              const pwd = window.prompt('该 PDF 受密码保护，请输入密码：')
+              if (pwd && readerInstance) {
+                if (typeof readerInstance.enterPassword === 'function') readerInstance.enterPassword(pwd)
+                else if (readerInstance.primaryView && typeof readerInstance.primaryView.enterPassword === 'function') readerInstance.primaryView.enterPassword(pwd)
+              }
+            } catch (_) {}
+            return null
+          },
+          onChangeViewState: function (state) {
+            try {
+              if (state && typeof state.pageIndex === 'number') {
+                localStorage.setItem(posKey, String(state.pageIndex + 1))
+              }
+            } catch (_) {}
+          },
+        })
+
+        window.__ptReader = readerInstance
+        // 等待内层 pdf.js 文档句柄就绪后撤掉加载遮罩并恢复上次页码
+        let waited = 0
+        const readyTimer = setInterval(function () {
+          waited += 250
+          let docReady = false
+          try {
+            const inner = document.querySelector('#primary-view iframe')
+            docReady = !!(inner && inner.contentWindow && inner.contentWindow.PDFViewerApplication && inner.contentWindow.PDFViewerApplication.pdfDocument)
+          } catch (_) {}
+          if (docReady || waited >= 15000) {
+            clearInterval(readyTimer)
+            loadingEl.style.display = 'none'
+            if (docReady && savedPage > 1) {
+              try { readerInstance.navigate({ pageNumber: String(savedPage) }) } catch (_) {}
+            }
+          }
+        }, 250)
+      }).catch(function (e) {
+        showError('无法打开本地原文：' + (e && e.message ? e.message : String(e)))
+      })
+    })
+  </script>
+</body>
+</html>

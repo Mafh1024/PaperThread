@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import {
   LibraryBig, History, Globe,
   Search,
@@ -11,9 +11,12 @@ import {
   Download,
   LoaderCircle,
   ExternalLink,
+  BookOpen,
+  Upload,
 } from '@lucide/vue'
 import Platforms from './Platforms.vue'
 import Results from './Results.vue'
+import ShelfView from './ShelfView.vue'
 import { intents } from './graph'
 import Graph from './App.vue'
 
@@ -36,21 +39,16 @@ function choose(name) {
 }
 const visited = ref(false)
 const shelf = ref('文献搜索')
-const recent = ref([])
 const ready = ref(false)
-async function navigate(name) {
+function navigate(name) {
+  pdfOpen.value = false
   clearReport()
   shelf.value = name
   if (name === '平台聚合') visited.value = true
-  else if (name !== '文献搜索') {
-    recent.value = []
-    try {
-      recent.value = await (await fetch('/api/reading?saved=' + (name === '我的文献'))).json()
-    } catch {
-      error.value = '阅读记录加载失败'
-    }
-  }
   window.scrollTo(0, 0)
+}
+function openFromShelf(id) {
+  loadJob(id)
 }
 const view = ref(false),
   dataset = shallowRef(),
@@ -71,6 +69,72 @@ const results = shallowRef(),
 const filter = ref(''),
   trail = ref([]),
   saving = ref(false)
+const pdfOpen = ref(false),
+  pdfSaving = ref(false),
+  pdfInput = ref()
+const hasPdf = computed(() =>
+  !!(paper.value?.has_local_pdf || paper.value?.pdf || localPdf.value),
+)
+const pdfFrameUrl = computed(() =>
+  job.value ? '/zreader/host.html?job=' + encodeURIComponent(job.value) : '',
+)
+const pdfDownloadUrl = computed(() =>
+  paper.value?.has_local_pdf || paper.value?.pdf
+    ? '/api/pdf/' + job.value + '?download=true'
+    : localPdf.value,
+)
+const hasExternalPage = computed(() =>
+  !!(
+    paper.value?.doi ||
+    paper.value?.arxiv ||
+    paper.value?.openalex ||
+    paper.value?.s2 ||
+    paper.value?.urls?.some((u) => /^https?:/.test(u))
+  ),
+)
+function openPdf() {
+  if (!hasPdf.value) {
+    pdfInput.value?.click()
+    return
+  }
+  pdfOpen.value = true
+}
+async function attachPdf(event) {
+  const file = event.target.files[0]
+  event.target.value = ''
+  if (!file || pdfSaving.value || !job.value) return
+  const id = job.value
+  pdfSaving.value = true
+  error.value = ''
+  try {
+    const body = new FormData()
+    body.append('file', file)
+    const res = await fetch('/api/jobs/' + id + '/pdf', { method: 'POST', body })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw Error(data.detail || '原文 PDF 上传失败')
+    if (job.value !== id) return
+    paper.value = { ...paper.value, has_local_pdf: true }
+    if (localPdf.value) {
+      URL.revokeObjectURL(localPdf.value)
+      localPdf.value = ''
+    }
+    pdfOpen.value = true
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    pdfSaving.value = false
+  }
+}
+function onPdfMessage(e) {
+  if (e.origin !== location.origin) return
+  if (e.data?.type === 'pt-reader-close') pdfOpen.value = false
+  else if (e.data?.type === 'pt-reader-activity') bumpActive()
+}
+window.addEventListener('message', onPdfMessage)
+onBeforeUnmount(() => window.removeEventListener('message', onPdfMessage))
+watch(job, () => {
+  pdfOpen.value = false
+})
 const filtered = computed(() =>
   (paper.value?.refs || []).filter(
     (x) => !filter.value || x.contexts.some((h) => h.intent === filter.value),
@@ -275,6 +339,7 @@ function back() {
   light()
 }
 function clearReport() {
+  pdfOpen.value = false
   for (const item of trail.value) if (item.pdf) URL.revokeObjectURL(item.pdf)
   trail.value = []
   job.value = ''
@@ -298,7 +363,8 @@ async function loadJob(id) {
   paper.value = null
   error.value = ''
   try {
-    let previous
+    let previous,
+      openedSent = false
     while (job.value === id) {
       const state = await api('/' + id)
       if (job.value !== id) return
@@ -312,6 +378,10 @@ async function loadJob(id) {
           if (!paper.value) window.scrollTo(0, 0)
           paper.value = data
           busy.value = false
+          if (!openedSent) {
+            openedSent = true
+            fetch('/api/reading/' + id + '/open', { method: 'POST' }).catch(() => {})
+          }
         } else if (response.status !== 409 || finished) throw Error('题录读取失败')
         previous = state.message
       }
@@ -333,6 +403,70 @@ async function loadJob(id) {
     if (job.value === id) busy.value = false
   }
 }
+/* ---- 有效阅读时长自动统计（驱动「阅读进度」自动估算） ---- */
+let lastActiveAt = Date.now(),
+  pendingSec = 0,
+  trackedJob = job.value
+const bumpActive = () => {
+  lastActiveAt = Date.now()
+}
+for (const ev of ['mousemove', 'mousedown', 'wheel', 'scroll', 'keydown', 'touchstart']) {
+  window.addEventListener(ev, bumpActive, { passive: true })
+}
+function isActivelyReading() {
+  return (
+    !view.value &&
+    !!paper.value &&
+    !!job.value &&
+    document.visibilityState === 'visible' &&
+    document.hasFocus() &&
+    Date.now() - lastActiveAt < 60000
+  )
+}
+async function flushReadingTime(useBeacon = false) {
+  const id = trackedJob
+  const secs = Math.min(120, Math.floor(pendingSec))
+  if (!id || secs < 5) return
+  pendingSec -= secs
+  const url = '/api/reading/' + id + '/progress'
+  const body = JSON.stringify({ seconds: secs })
+  try {
+    if (useBeacon && navigator.sendBeacon) {
+      if (navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) return
+      throw Error('beacon failed')
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    })
+    if (!res.ok) throw Error('report failed')
+  } catch {
+    pendingSec = Math.min(120, pendingSec + secs)
+  }
+}
+const readingTimer = setInterval(() => {
+  if (job.value !== trackedJob) {
+    flushReadingTime()
+    trackedJob = job.value
+    pendingSec = 0
+    lastActiveAt = Date.now()
+  }
+  if (isActivelyReading()) pendingSec += 1
+  if (pendingSec >= 20) flushReadingTime()
+}, 1000)
+const onVisibility = () => {
+  if (document.visibilityState !== 'visible') flushReadingTime()
+}
+const onPageHide = () => flushReadingTime(true)
+document.addEventListener('visibilitychange', onVisibility)
+window.addEventListener('pagehide', onPageHide)
+onBeforeUnmount(() => {
+  clearInterval(readingTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('pagehide', onPageHide)
+})
+
 const savedJob = new URLSearchParams(location.search).get('job')
 if (/^[a-f0-9]{32}$/.test(savedJob)) {
   loadJob(savedJob)
@@ -395,6 +529,7 @@ async function retryMissing() {
   }
 }
 async function openGraph(sample = false) {
+  pdfOpen.value = false
   try {
     dataset.value = sample ? undefined : await api('/' + job.value + '/graph')
     if (!sample) {
@@ -501,7 +636,8 @@ async function openGraph(sample = false) {
         <button v-if="paper || results || trail.length" aria-label="返回" @click="goBack">
           <ArrowLeft :size="19" />
         </button>
-        <strong v-if="paper || results || shelf === '文献搜索'">{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
+        <strong>{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
+        <span class="head-spacer"></span>
         <button v-if="paper" :disabled="!ready" class="primary" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
@@ -568,12 +704,14 @@ async function openGraph(sample = false) {
           <p v-if="error" role="alert">{{ error }}</p>
         </form>
       </div>
-      <div v-else-if="!paper">
-        <p v-if="error" role="alert">{{ error }}</p>
-        <div class="history">
-          <button v-for="item in recent" :key="item.id" @click="loadJob(item.id)">{{ item.title }}</button>
-        </div>
-      </div>
+      <ShelfView
+        v-else-if="!paper && (shelf === '我的文献' || shelf === '阅读历史')"
+        :key="shelf"
+        :mode="shelf"
+        @open="openFromShelf"
+        @upload="picker.click()"
+        @go-search="navigate('文献搜索')"
+      />
       <article v-else>
         <div class="titleblock">
           <small
@@ -603,26 +741,58 @@ async function openGraph(sample = false) {
           <button :disabled="saving" :aria-pressed="paper.saved" @click="collect">
             <LibraryBig :size="16" />{{ paper.saved ? '移出我的文献' : '加入我的文献' }}
           </button>
-          <a
-            :href="localPdf || referenceUrl(paper)"
-            target="_blank"
-            rel="noopener"
-            ><ExternalLink :size="16" />查看原文</a
+          <button
+            v-if="hasPdf"
+            class="read-pdf"
+            title="在软件内使用内置阅读器阅读原文（支持高亮、批注、缩放与搜索）"
+            @click="openPdf"
           >
+            <BookOpen :size="16" />阅读 PDF
+          </button>
+          <button
+            class="attach-pdf"
+            :class="{ primary: !hasPdf }"
+            :disabled="pdfSaving"
+            title="重新关联本地 PDF 原件，不影响分析结果、标签、分组和备注"
+            @click="pdfInput.click()"
+          >
+            <Upload :size="15" />{{
+              pdfSaving
+                ? '正在保存原文…'
+                : paper.has_local_pdf
+                  ? '更换原文'
+                  : '补传原文 PDF'
+            }}
+          </button>
+          <input
+            ref="pdfInput"
+            type="file"
+            accept="application/pdf"
+            style="display: none"
+            @change="attachPdf"
+          />
           <a
-            v-if="localPdf || paper.pdf"
-            :href="localPdf || '/api/pdf/' + job"
-            target="_blank"
+            v-if="hasPdf"
+            :href="pdfDownloadUrl"
             download="paper.pdf"
             ><Download :size="16" />下载 PDF</a
+          >
+          <a
+            v-if="hasExternalPage"
+            :href="referenceUrl(paper)"
+            target="_blank"
+            rel="noopener"
+            ><ExternalLink :size="16" />外部来源</a
           >
           <a
             v-else-if="paper.oa?.some((u) => u?.startsWith('https://'))"
             :href="paper.oa.find((u) => u?.startsWith('https://'))"
             target="_blank"
+            rel="noopener"
             >开放 PDF 来源</a
           >
-          <span v-else>暂无开放 PDF</span>
+          <span v-if="paper.has_local_pdf" class="pdf-saved-note">本地原文已保存</span>
+          <span v-else-if="!hasPdf" class="pdf-saved-note">未获取到开放全文，可补传本地 PDF 直接阅读</span>
         </nav>
         <h2 v-if="ready || paper.claims.length">核心贡献</h2>
         <div v-if="ready" class="uses">
@@ -721,6 +891,25 @@ async function openGraph(sample = false) {
       <p v-if="(paper || results) && error" role="alert">{{ error }}</p>
     </div>
   </div>
+  <Teleport to="body">
+    <div v-if="pdfOpen && hasPdf" class="pdf-reader-overlay" role="dialog" aria-label="原文 PDF 阅读器">
+      <header class="pdf-reader-bar">
+        <button class="pdf-back" title="关闭内置阅读器，返回论文详情" @click="pdfOpen = false">
+          <ArrowLeft :size="16" />返回论文详情
+        </button>
+        <strong :title="paper.title">{{ paper.title }}</strong>
+        <a :href="pdfDownloadUrl" download="paper.pdf" class="pdf-dl">
+          <Download :size="15" />下载 PDF
+        </a>
+      </header>
+      <iframe
+        :src="pdfFrameUrl"
+        class="pdf-frame"
+        title="内置 PDF 阅读器"
+        allow="fullscreen"
+      ></iframe>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -1013,10 +1202,9 @@ nav {
   min-height: 100dvh;
   font-family: system-ui, 'PingFang SC', sans-serif;
 }
-.stage, .history { margin: 12px 24px; }
+.stage { margin: 12px 24px; }
 .stage { color: #08776f; font-size: 14px; }
-.history button { display: block; padding: 14px 0; text-align: left; }
-.history button:hover { color: #08776f; }
+.head-spacer { flex: 1; }
 .loading {
   position: fixed;
   inset: 0;
@@ -1124,7 +1312,104 @@ summary,
   padding: 20px 0;
   border-block: 1px solid #dae3e5;
   margin: 32px 0;
-  gap: 24px;
+  gap: 18px;
+}
+.actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.actions .read-pdf {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #08776f;
+  color: #ffffff;
+  padding: 10px 20px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.actions .read-pdf:hover {
+  background: #065e58;
+  color: #ffffff;
+}
+.actions .attach-pdf {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border: 1px solid #cfe2de;
+  border-radius: 8px;
+  color: #08776f;
+  font-size: 13px;
+}
+.actions .attach-pdf:hover {
+  background: #edf7f5;
+}
+.actions .attach-pdf.primary {
+  background: #08776f;
+  border-color: #08776f;
+  color: #ffffff;
+  font-weight: 600;
+}
+.pdf-saved-note {
+  font-size: 12px;
+  color: #6a7f8a;
+}
+.pdf-reader-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+}
+.pdf-reader-bar {
+  height: 46px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px;
+  border-bottom: 1px solid #dfe8ea;
+  background: #ffffff;
+}
+.pdf-reader-bar strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #2a4653;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pdf-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #eaf6f3;
+  color: #08776f;
+  font-weight: 600;
+  font-size: 13px;
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+.pdf-back:hover {
+  background: #d9efe9;
+}
+.pdf-dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #08776f;
+  white-space: nowrap;
+}
+.pdf-frame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  display: block;
 }
 header .primary {
   margin-left: auto;

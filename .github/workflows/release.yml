@@ -20,7 +20,7 @@ jobs:
           name: PaperThread-Windows
           run-id: ${{ inputs.windows_run }}
           github-token: ${{ github.token }}
-      - run: gh release upload "$PT_TAG" ./*.exe --repo "$GITHUB_REPOSITORY"
+      - run: gh release upload "$PT_TAG" ./*.exe --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           PT_TAG: ${{ inputs.tag }}
@@ -35,7 +35,7 @@ jobs:
       - run: npm ci
       - run: npm run desktop:setup
       - run: npm run desktop:pack
-      - run: gh release upload "$PT_TAG" release/*.dmg
+      - run: gh release upload "$PT_TAG" release/*.dmg --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           PT_TAG: ${{ inputs.tag }}

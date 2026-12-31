@@ -29,12 +29,17 @@ const root = source || app.getAppPath()
 if (win && process.env.PT_HARDWARE_GL !== '1') {
   app.commandLine.appendSwitch('use-angle', 'swiftshader')
   app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache')
+  // Keep UI compositing on CPU: global SwiftShader ANGLE alone makes window presentation a solid gray/black block on this AMD + Win11 build.
+  app.commandLine.appendSwitch('disable-gpu-compositing')
 }
 let window, service, vite, timer
 let quitting = false
+let failed = false
 
 function fail(error) {
-  if (quitting) return
+  if (quitting || failed) return
+  failed = true
   console.error(error)
   diagnostic(String(error))
   if (source) writeFileSync(sourceConfig, '')
@@ -54,22 +59,32 @@ async function startBackend(port = 0) {
   })
   service = child
   let errors = ''
+  let live = false
   child.stderr.on('data', data => { errors = (errors + data).slice(-1800) })
   child.on('error', fail)
   child.on('exit', () => {
-    if (service === child) fail(errors || 'Python 服务已退出，请检查依赖')
+    if (service === child) service = null
+    if (live && !quitting) fail(errors || 'Python 服务已退出，请检查依赖')
   })
   const lines = createInterface({ input: child.stdout })
   for await (const line of lines) {
     if (!/^\d+$/.test(line)) continue
     const api = 'http://127.0.0.1:' + line
-    for (let i = 0; i < 150; i++) {
-      if (quitting) return
-      if (await fetch(api + '/openapi.json').then(r => r.ok).catch(() => false)) return api
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline) {
+      if (quitting) return api
+      const ok = await fetch(api + '/openapi.json', { signal: AbortSignal.timeout(1500) })
+        .then(r => r.ok).catch(() => false)
+      if (ok) {
+        live = true
+        return api
+      }
       await delay(100)
     }
-    throw Error('后端启动超时')
+    throw Error(errors || '后端启动超时')
   }
+  if (quitting) return
+  throw Error(errors || 'Python 服务未启动完成就退出了')
 }
 
 function stopBackend(child) {
@@ -108,7 +123,21 @@ function setupSourceMenu() {
 
 async function launch() {
   setupSourceMenu()
-  const urlBackend = await startBackend()
+  let urlBackend
+  try {
+    urlBackend = await startBackend()
+  } catch (error) {
+    if (quitting || failed) return
+    stopBackend(service)
+    service = null
+    await delay(600)
+    if (quitting) return
+    try {
+      urlBackend = await startBackend()
+    } catch (second) {
+      return fail(second)
+    }
+  }
   let url = urlBackend
   if (!url) return
   if (dev) {
@@ -139,8 +168,11 @@ async function launch() {
       }
     })
   }
-  window = new BrowserWindow({ width: 1350, height: 900, autoHideMenuBar: !app.isPackaged,
+  if (win) await session.defaultSession.setProxy({ mode: 'direct' }).catch(() => {})
+  window = new BrowserWindow({
+    width: 1350, height: 900, show: false, backgroundColor: '#101625',
     webPreferences: { webviewTag: true, preload: join(__dirname, 'preload.cjs') },
+    autoHideMenuBar: !app.isPackaged,
   })
   // 学术网站共享独立登录会话，不能访问应用的预加载脚本和 Node。
   // 安装版每次启动的本地端口可能不同，站点清单按用户保存。
@@ -180,25 +212,56 @@ async function launch() {
       return { action: 'deny' }
     })
   })
+  const showTimer = setTimeout(() => {
+    if (window && !window.isDestroyed() && !window.isVisible()) {
+      window.show()
+      window.focus()
+    }
+  }, 8000)
+  window.once('ready-to-show', () => {
+    clearTimeout(showTimer)
+    if (window && !window.isDestroyed()) {
+      window.show()
+      window.focus()
+    }
+  })
+  let recoveries = 0
+  window.webContents.on('did-fail-load', (_, code, desc, failedUrl, isMainFrame) => {
+    diagnostic('Load: ' + code + ' ' + desc)
+    if (!isMainFrame || code === -3 || quitting || window.isDestroyed()) return
+    if (recoveries++ < 2) {
+      setTimeout(() => {
+        if (!quitting && window && !window.isDestroyed()) window.loadURL(failedUrl || url).catch(() => {})
+      }, 500)
+    } else {
+      fail(`页面加载失败（${code} ${desc}）`)
+    }
+  })
   window.webContents.on('render-process-gone', (_, details) => {
     diagnostic('Renderer: ' + JSON.stringify(details))
-    if (quitting) return
-    if (!software) {
+    if (quitting || window.isDestroyed() || details.reason === 'clean-exit') return
+    if (recoveries++ < 2) {
+      window.webContents.reload()
+    } else if (!software) {
       app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== '--paperthread-software'), '--paperthread-software'] })
       app.quit()
     } else {
-      fail('页面进程已退出，请查看 desktop.log')
+      fail(`页面渲染异常退出（${details.reason}），请查看 desktop.log`)
     }
   })
-  window.webContents.on('did-fail-load', (_, code, description) => diagnostic('Load: ' + code + ' ' + description))
   window.webContents.setWindowOpenHandler(({ url: link }) => {
     if (link.startsWith('blob:') || link.startsWith(new URL(url).origin + '/api/pdf/'))
       return { action: 'allow' }
     if (/^https?:/.test(link)) shell.openExternal(link)
     return { action: 'deny' }
   })
-  window.on('closed', () => app.quit())
-  await window.loadURL(url)
+  window.on('closed', () => {
+    clearTimeout(showTimer)
+    app.quit()
+  })
+  window.loadURL(url).catch(error => {
+    if (!quitting && !window.isDestroyed()) fail(error)
+  })
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()

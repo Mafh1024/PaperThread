@@ -899,3 +899,200 @@ def test_flash_original_quote_and_sparse_numbers(monkeypatch):
     item = asyncio.run(generate(parsed))[0]
     assert item["quote"]["text"] == "Original text."
     assert item["related"] == [1]
+
+
+def test_library_metadata_and_history_management():
+    from backend.store import record_reading
+
+    title = "Test Library Paper"
+    store.save("parsed", "lib1", dict(root=dict(title=title, arxiv="1234.5678", authors=["A One"], refs=[]), refs=[]))
+    record_reading("lib1", title)
+    with TestClient(api.app) as client:
+        assert client.get("/api/reading?saved=true").json() == []
+        client.put("/api/collection/lib1?saved=true")
+        patch = dict(
+            title_zh="测试文献",
+            category="预印本",
+            tags=[
+                {"name": "经典文献", "color": "#e06c60"},
+                {"name": "经典文献", "color": "#bad"},
+                {"name": "方法借鉴", "color": "not-a-color"},
+            ],
+            status="在读",
+            importance=4,
+            note="重点看方法部分",
+            progress=40,
+        )
+        assert client.patch("/api/library/lib1", json=patch).status_code == 200
+        item = client.get("/api/reading?saved=true").json()[0]
+        assert item["title_zh"] == "测试文献" and item["category"] == "预印本"
+        assert item["tags"] == [{"name": "经典文献", "color": "#e06c60"}, {"name": "方法借鉴", "color": "#08776f"}]
+        assert item["status"] == "在读" and item["importance"] == 4 and item["note"] == "重点看方法部分"
+        # Manual progress via PATCH is ignored (progress is automatic now).
+        assert item["progress"] != 40 and item["saved"] is True and item["created_at"] > 0
+        prev_read = item["read_at"]
+        # Background analysis progress must not wipe user metadata.
+        record_reading("lib1", title, touch=False)
+        item2 = client.get("/api/reading?saved=true").json()[0]
+        assert item2["tags"] == item["tags"] and item2["note"] == item["note"]
+        assert abs(item2["read_at"] - prev_read) < 0.001
+        # Opening updates reading time.
+        opened = client.post("/api/reading/lib1/open").json()
+        assert opened["ok"] and opened["read_at"] >= prev_read
+        # Automatic reading progress from effective reading seconds.
+        store.save("parsed", "lib2", dict(root=dict(
+            title="P2", chunks=[{"page": i, "text": "abc def ghi"} for i in range(1, 11)], refs=[]
+        ), refs=[]))
+        record_reading("lib2", "P2")
+        # Fresh unread item becomes 在读 once reading time arrives.
+        client.patch("/api/library/lib2", json={"status": "未读"})
+        r1 = client.post("/api/reading/lib2/progress", json={"seconds": 90}).json()
+        assert r1["status"] == "在读" and r1["progress"] > 0
+        # Immediate duplicate heartbeat is throttled by wall clock.
+        r2 = client.post("/api/reading/lib2/progress", json={"seconds": 90}).json()
+        assert r2["read_seconds"] - r1["read_seconds"] <= 10
+        # Status controls terminal states and resets accumulation on 未读.
+        done = client.patch("/api/library/lib2", json={"status": "已读"}).json()
+        assert done["progress"] == 100
+        reset = client.patch("/api/library/lib2", json={"status": "未读"}).json()
+        assert reset["progress"] == 0
+        assert client.post("/api/reading/missing-id/progress", json={"seconds": 10}).status_code == 404
+        assert client.delete("/api/reading/lib2").status_code == 200
+        # Invalid values rejected.
+        assert client.patch("/api/library/lib1", json={"importance": 6}).status_code == 422
+        assert client.patch("/api/library/lib1", json={"status": "随便"}).status_code == 422
+        # Deleting a history item keeps it in saved collection.
+        assert client.delete("/api/reading/lib1").status_code == 200
+        assert client.get("/api/reading").json() == []
+        assert len(client.get("/api/reading?saved=true").json()) == 1
+        # Clear all history keeps saved collection untouched.
+        record_reading("lib2", "Another paper")
+        assert client.delete("/api/reading").json()["removed"] >= 1
+        assert client.get("/api/reading").json() == []
+        assert len(client.get("/api/reading?saved=true").json()) == 1
+
+
+def test_library_groups_and_pinning():
+    from backend.store import record_reading
+
+    for pid, title in [("gp1", "Group Paper 1"), ("gp2", "Group Paper 2")]:
+        store.save("parsed", pid, dict(root=dict(title=title, authors=[], refs=[]), refs=[]))
+        record_reading(pid, title)
+    with TestClient(api.app) as client:
+        assert client.get("/api/groups").json() == {"groups": []}
+        for pid in ("gp1", "gp2"):
+            assert client.put(f"/api/collection/{pid}?saved=true").status_code == 200
+
+        # Create groups and validate duplicates / reserved names / empty names.
+        assert client.post("/api/groups", json={"name": " 大模型推理 "}).json() == {"groups": ["大模型推理"]}
+        assert client.post("/api/groups", json={"name": "精读"}).json() == {"groups": ["大模型推理", "精读"]}
+        assert client.post("/api/groups", json={"name": "大模型推理"}).status_code == 422
+        assert client.post("/api/groups", json={"name": "所有"}).status_code == 422
+        assert client.post("/api/groups", json={"name": "   "}).status_code == 422
+
+        # Move & pin; group must exist.
+        assert client.patch("/api/library/gp1", json={"group": "不存在"}).status_code == 422
+        assert client.patch("/api/library/gp1", json={"group": "精读", "pinned": True}).status_code == 200
+        items = {it["id"]: it for it in client.get("/api/reading?saved=true").json()}
+        assert items["gp1"]["group"] == "精读" and items["gp1"]["pinned"] is True
+        assert items["gp2"]["group"] == "" and items["gp2"]["pinned"] is False
+
+        # Rename group updates member papers without losing pinned status.
+        r = client.patch("/api/groups", json={"old": "精读", "name": "精读笔记"})
+        assert r.status_code == 200 and r.json()["groups"] == ["大模型推理", "精读笔记"]
+        items = {it["id"]: it for it in client.get("/api/reading?saved=true").json()}
+        assert items["gp1"]["group"] == "精读笔记" and items["gp1"]["pinned"] is True
+        assert client.patch("/api/groups", json={"old": "不存在", "name": "x"}).status_code == 404
+        assert client.patch("/api/groups", json={"old": "精读笔记", "name": "大模型推理"}).status_code == 422
+
+        # Delete group keeps papers in saved list and clears their group.
+        assert client.delete("/api/groups", params={"name": "精读笔记"}).status_code == 200
+        assert client.get("/api/groups").json() == {"groups": ["大模型推理"]}
+        items = {it["id"]: it for it in client.get("/api/reading?saved=true").json()}
+        assert set(items) == {"gp1", "gp2"} and items["gp1"]["group"] == ""
+        assert items["gp1"]["pinned"] is True
+
+        # Unpin explicitly with false.
+        assert client.patch("/api/library/gp1", json={"pinned": False}).status_code == 200
+        items = {it["id"]: it for it in client.get("/api/reading?saved=true").json()}
+        assert items["gp1"]["pinned"] is False
+
+
+def test_upload_persists_pdf_and_range_serving(monkeypatch):
+    """上传 PDF 原件落盘；即使后台分析失败也能直接读本地原件并支持 Range。"""
+    async def failing_analyze(id, *args):
+        raise RuntimeError("network down in test")
+
+    monkeypatch.setattr(api, "analyze", failing_analyze)
+    raw = pdf()
+    with TestClient(api.app) as client:
+        job_id = client.post(
+            "/api/jobs", files={"file": ("local.pdf", raw)}, data={"online": "false"}
+        ).json()["id"]
+        stored = api.local_pdf_path(job_id)
+        assert stored and stored.is_file() and stored.read_bytes() == raw
+        # 等后台任务失败，验证原件查看不依赖分析成功
+        for _ in range(100):
+            if client.get(f"/api/jobs/{job_id}").json()["status"] == "failed":
+                break
+            time.sleep(0.02)
+        assert client.get(f"/api/jobs/{job_id}").json()["status"] == "failed"
+
+        res = client.get(f"/api/pdf/{job_id}")
+        assert res.status_code == 200 and res.content == raw
+        assert res.headers["content-type"].startswith("application/pdf")
+        assert res.headers["accept-ranges"] == "bytes"
+
+        part = client.get(f"/api/pdf/{job_id}", headers={"Range": "bytes=0-4"})
+        assert part.status_code == 206 and part.content == raw[:5]
+        assert part.headers["content-range"] == f"bytes 0-4/{len(raw)}"
+
+        bad_range = client.get(f"/api/pdf/{job_id}", headers={"Range": f"bytes={len(raw) + 100}-"})
+        assert bad_range.status_code == 416
+
+        dl = client.get(f"/api/pdf/{job_id}?download=true")
+        assert dl.status_code == 200 and "attachment" in dl.headers["content-disposition"]
+
+        info = client.get(f"/api/paper/{job_id}").json()
+        assert info["has_local_pdf"] is True
+        # 路径穿越防护
+        assert client.get("/api/pdf/..%2F..%2Fetc%2Fpasswd").status_code in (404, 422)
+
+
+def test_attach_pdf_to_existing_job_and_annotations():
+    """旧任务补传原文：不重跑分析、不丢标签/分组/备注，批注可持久化读写。"""
+    pid = "oldjob001"
+    raw = pdf()
+    store.save("job", pid, dict(status="done", message="分析完成"))
+    store.save("parsed", pid, dict(root=dict(title="Old Paper", authors=[], chunks=[]), refs=[]))
+    with TestClient(api.app) as client:
+        client.put(f"/api/collection/{pid}?saved=true")
+        r_patch = client.patch(
+            f"/api/library/{pid}",
+            json={"tags": [{"name": "精读", "color": "#08776f"}], "note": "保留我", "importance": 4},
+        )
+        assert r_patch.status_code == 200
+        # 补传前无本地原件
+        assert client.get(f"/api/paper/{pid}").json()["has_local_pdf"] is False
+        assert client.get(f"/api/pdf/{pid}").status_code == 404
+
+        # 非 PDF / 不存在任务拒绝
+        assert client.post(f"/api/jobs/{pid}/pdf", files={"file": ("a.txt", b"hello")}).status_code == 422
+        assert client.post("/api/jobs/missingjob/pdf", files={"file": ("a.pdf", raw)}).status_code == 404
+
+        res = client.post(f"/api/jobs/{pid}/pdf", files={"file": ("orig.pdf", raw)})
+        assert res.status_code == 200 and res.json()["has_local_pdf"] is True
+        assert client.get(f"/api/pdf/{pid}").content == raw
+        assert client.get(f"/api/paper/{pid}").json()["has_local_pdf"] is True
+
+        items = {it["id"]: it for it in client.get("/api/reading?saved=true").json()}
+        assert items[pid]["note"] == "保留我" and items[pid]["importance"] == 4
+        assert items[pid]["tags"][0]["name"] == "精读"
+        assert client.get(f"/api/jobs/{pid}").json()["status"] == "done"
+
+        # 批注读写
+        assert client.get(f"/api/pdf/{pid}/annotations").json() == {"annotations": []}
+        annots = [{"id": "a1", "type": "highlight", "color": "#ffd400", "pageIndex": 0, "text": "approach"}]
+        assert client.put(f"/api/pdf/{pid}/annotations", json=annots).json() == {"saved": True}
+        assert client.get(f"/api/pdf/{pid}/annotations").json() == annots
+        assert client.put("/api/pdf/missingjob/annotations", json=annots).status_code == 404

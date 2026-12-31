@@ -8,7 +8,11 @@ __pycache__/
 *.sqlite*
 .env
 .pdf-cache/
+pdfs/
 .ruff_cache/
 .playwright-cli/
 build/
 release/
+
+# Zotero 阅读器运行时需要这两个 PDF.js 模块
+!public/zreader/pdf/build/

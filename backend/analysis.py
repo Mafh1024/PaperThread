@@ -31,7 +31,7 @@ from .sources import (
     full,
     reason,
 )
-from .store import key, read, save
+from .store import key, read, record_reading, save
 
 
 def _budget(name, default):
@@ -395,7 +395,7 @@ async def analyze(job, query, data, links, k, online, progress, f):
         merge(p, row)
         if p is root:
             save("parsed", job, dict(root=root, refs=refs))
-            save("reading", job, root["title"])
+            record_reading(job, root["title"])
 
     retry = preview and not query and not data
     if online and not retry:
