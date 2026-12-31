@@ -72,17 +72,39 @@ function openSite(site, address) {
 }
 function close(tab) {
   const index = tabs.value.indexOf(tab)
+  if (views.has(tab.id)) observer.unobserve(views.get(tab.id))
   tabs.value.splice(index, 1)
   if (active.value === tab.id) select((tabs.value[index] || tabs.value.at(-1))?.id)
+}
+// 固定宽度的站点按实际内容缩放；可响应布局的站点保持原始字号。
+const observer = new ResizeObserver(entries => {
+  for (const { target } of entries) if (target.clientWidth) fit(target)
+})
+async function fit(view) {
+  const width = view.clientWidth
+  if (!width) return
+  try {
+    // 上次缩小后扩大窗口时，先恢复网页原宽再测量。
+    if (width > (view.lastWidth || 0) && view.getZoomFactor() !== 1) {
+      view.setZoomFactor(1)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }
+    view.lastWidth = width
+    const content = await view.executeJavaScript('document.documentElement.scrollWidth')
+    if (!view.isConnected || width !== view.clientWidth) return
+    const scale = Math.min(1, width / content)
+    if (Math.abs(view.getZoomFactor() - scale) > 0.001) view.setZoomFactor(scale)
+  } catch { /* 导航时旧页面可能已销毁 */ }
 }
 function update(tab) {
   const view = views.get(tab.id)
   if (!view) return
   tab.guest = view.getWebContentsId()
-  if (!tab.zoomed) {
-    view.setZoomFactor(0.9)
-    tab.zoomed = true
-  }
+  observer.observe(view)
+  fit(view)
+  // 部分站点在首屏脚本执行后才设置最小宽度。
+  clearTimeout(view.fitTimer)
+  view.fitTimer = setTimeout(() => fit(view), 850)
   tab.back = view.canGoBack()
   tab.forward = view.canGoForward()
   const url = view.getURL()
@@ -95,7 +117,7 @@ const unsubscribe = desktop?.listen((id, url) => {
   const parent = tabs.value.find(t => t.guest === id)
   if (parent) openSite({ name: new URL(url).hostname, url: parent.site }, url)
 })
-onUnmounted(() => unsubscribe?.())
+onUnmounted(() => { observer.disconnect(); unsubscribe?.() })
 
 const dialog = ref(), editing = ref(), name = ref(''), address = ref(''), warning = ref('')
 function edit(site) {
@@ -210,7 +232,7 @@ if (sites.value.length) openSite(sites.value.find(s => s.name === '知网') || s
 <style scoped>
 .platforms, .bar, .strip, .tab, .site, footer, .heading, label { display:flex; align-items:center }
 .platforms { height:100dvh; min-width:0; align-items:stretch; background:white }
-aside { width:192px; overflow:auto; padding:16px 8px; border-right:1px solid var(--line); color:var(--muted) }
+aside { width:162px; overflow:auto; padding:16px 8px; border-right:1px solid var(--line); color:var(--muted) }
 button { justify-content:center; padding:7px; gap:5px }
 button:hover { background:#eff5f5; color:var(--blue) }
 button:disabled { opacity:.32; cursor:default }
@@ -231,7 +253,7 @@ section { display:flex; flex:1; min-width:0; flex-direction:column; position:rel
 .bar>button svg { width:17px; height:17px }
 .strip { min-width:0; flex:1; margin:0 10px; gap:5px; overflow:auto; scrollbar-width:none; scroll-behavior:auto }
 .tab { min-width:0; flex:0 0 164px; font-size:13px }
-webview { flex:1; min-height:0 }
+webview { flex:1; min-height:0; width:100%; min-width:0 }
 .progress { position:absolute; top:44px; width:100%; height:2px; background:linear-gradient(90deg,#d4edeb,#07887c,#d4edeb); background-size:200%; animation:flow 1.4s linear infinite }
 @keyframes flow { to { background-position:200% } }
 .notice { margin:auto; text-align:center; max-width:85%; overflow-wrap:anywhere }

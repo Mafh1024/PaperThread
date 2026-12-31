@@ -12,8 +12,9 @@ import {
   LoaderCircle,
   ExternalLink,
   BookOpen,
-  Upload,
+  PanelRight,
 } from '@lucide/vue'
+import ChatPanel from './ChatPanel.vue'
 import Platforms from './Platforms.vue'
 import Results from './Results.vue'
 import ShelfView from './ShelfView.vue'
@@ -37,12 +38,14 @@ function choose(name) {
   else if (name === '知识图谱') openGraph(!paper.value)
   else navigate(name)
 }
+const uploaded = ref(false), recent = ref([])
 const visited = ref(false)
 const shelf = ref('文献搜索')
 const ready = ref(false)
 function navigate(name) {
   pdfOpen.value = false
   clearReport()
+  uploaded.value = false
   shelf.value = name
   if (name === '平台聚合') visited.value = true
   window.scrollTo(0, 0)
@@ -63,26 +66,28 @@ const query = ref(''),
   message = ref('')
 const results = shallowRef(),
   paper = shallowRef(),
-  expanded = ref(false),
-  percent = ref(null),
-  localPdf = ref('')
-const filter = ref(''),
-  trail = ref([]),
+  percent = ref(null)
+const trail = ref([]),
   saving = ref(false)
-const pdfOpen = ref(false),
-  pdfSaving = ref(false),
-  pdfInput = ref()
+const pdfOpen = ref(false), chatOpen = ref(true), chatWidth = ref(340)
+watch(() => shelf.value === '文献搜索' && !paper.value && !results.value, async show => {
+  if (!show) return
+  try {
+    const response = await fetch('/api/reading')
+    if (response.ok) recent.value = (await response.json()).slice(0, 4)
+  } catch { recent.value = [] }
+}, { immediate:true })
+function resizeChat(e) {
+  if (e.currentTarget.hasPointerCapture(e.pointerId))
+    chatWidth.value = Math.max(250, Math.min(innerWidth * 0.46, innerWidth - e.clientX))
+}
 const hasPdf = computed(() =>
-  !!(paper.value?.has_local_pdf || paper.value?.pdf || localPdf.value),
+  !!(paper.value?.has_local_pdf || paper.value?.pdf),
 )
 const pdfFrameUrl = computed(() =>
   job.value ? '/zreader/host.html?job=' + encodeURIComponent(job.value) : '',
 )
-const pdfDownloadUrl = computed(() =>
-  paper.value?.has_local_pdf || paper.value?.pdf
-    ? '/api/pdf/' + job.value + '?download=true'
-    : localPdf.value,
-)
+const pdfDownloadUrl = computed(() => '/api/pdf/' + job.value + '?download=true')
 const hasExternalPage = computed(() =>
   !!(
     paper.value?.doi ||
@@ -94,36 +99,11 @@ const hasExternalPage = computed(() =>
 )
 function openPdf() {
   if (!hasPdf.value) {
-    pdfInput.value?.click()
+    error.value = '当前来源未提供可直接阅读的 PDF'
     return
   }
+  chatOpen.value = true
   pdfOpen.value = true
-}
-async function attachPdf(event) {
-  const file = event.target.files[0]
-  event.target.value = ''
-  if (!file || pdfSaving.value || !job.value) return
-  const id = job.value
-  pdfSaving.value = true
-  error.value = ''
-  try {
-    const body = new FormData()
-    body.append('file', file)
-    const res = await fetch('/api/jobs/' + id + '/pdf', { method: 'POST', body })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) throw Error(data.detail || '原文 PDF 上传失败')
-    if (job.value !== id) return
-    paper.value = { ...paper.value, has_local_pdf: true }
-    if (localPdf.value) {
-      URL.revokeObjectURL(localPdf.value)
-      localPdf.value = ''
-    }
-    pdfOpen.value = true
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    pdfSaving.value = false
-  }
 }
 function onPdfMessage(e) {
   if (e.origin !== location.origin) return
@@ -135,11 +115,6 @@ onBeforeUnmount(() => window.removeEventListener('message', onPdfMessage))
 watch(job, () => {
   pdfOpen.value = false
 })
-const filtered = computed(() =>
-  (paper.value?.refs || []).filter(
-    (x) => !filter.value || x.contexts.some((h) => h.intent === filter.value),
-  ),
-)
 function uses(x) {
   return Object.keys(intents)
     .map((name) => ({
@@ -182,29 +157,16 @@ async function collect() {
     saving.value = false
   }
 }
-const laterPanel = ref(),
-  later = ref([]),
-  loadingLater = ref(false),
-  more = ref(false)
-const laterError = ref(''),
-  latest = ref(false)
-async function follow(sort, page = 1) {
-  if (loadingLater.value) return
+const later = ref([]), loadingLater = ref(false), laterError = ref('')
+async function follow() {
   const id = job.value
   loadingLater.value = true
-  latest.value = sort
   laterError.value = ''
-  if (page === 1) {
-    later.value = []
-    more.value = false
-  }
   try {
-    const r = await fetch('/api/followups/' + id + '?latest=' + sort + '&page=' + page)
+    const r = await fetch('/api/followups/' + id)
     const data = await r.json()
     if (!r.ok) throw Error(data.detail)
-    if (job.value !== id) return
-    later.value.push(...data.items)
-    more.value = data.more
+    if (job.value === id) later.value = data.items.slice(0,10)
   } catch (e) {
     if (job.value === id) laterError.value = e.message
   } finally {
@@ -216,33 +178,18 @@ async function explore(x) {
   const from = job.value
   trail.value.push({
     id: from,
-    pdf: localPdf.value,
     scroll: window.scrollY,
-    filter: filter.value,
-    expanded: expanded.value,
-    later: later.value,
-    more: more.value,
-    latest: latest.value,
-    open: laterPanel.value?.open,
   })
-  localPdf.value = ''
   query.value = x.openalex || x.doi || x.arxiv || x.title
   await submit()
-  if (job.value === from && trail.value.length) localPdf.value = trail.value.pop().pdf
+  if (job.value === from && trail.value.length) trail.value.pop()
 }
 async function goBack() {
   if (trail.value.length) {
     const previous = trail.value.pop()
-    localPdf.value = previous.pdf
     await loadJob(previous.id)
     if (job.value !== previous.id) return
-    filter.value = previous.filter
-    expanded.value = previous.expanded
-    later.value = previous.later
-    latest.value = previous.latest
-    more.value = previous.more
     requestAnimationFrame(() => {
-      if (laterPanel.value && previous.open) laterPanel.value.open = true
       window.scrollTo(0, previous.scroll)
     })
     return
@@ -340,22 +287,33 @@ function back() {
 }
 function clearReport() {
   pdfOpen.value = false
-  for (const item of trail.value) if (item.pdf) URL.revokeObjectURL(item.pdf)
   trail.value = []
   job.value = ''
   ready.value = false
   busy.value = false
   history.replaceState(null, '', location.pathname)
-  if (localPdf.value) URL.revokeObjectURL(localPdf.value)
-  localPdf.value = ''
-  expanded.value = false
   results.value = paper.value = null
   query.value = links.value = error.value = ''
 }
+async function refreshContributions(id) {
+  while (job.value === id && paper.value?.ai_pending) {
+    await new Promise(resolve => setTimeout(resolve, 1800))
+    if (job.value !== id) return
+    try {
+      const response = await fetch('/api/paper/' + id)
+      if (!response.ok) throw Error()
+      const { contributions, ai_pending } = await response.json()
+      if (job.value === id && paper.value) paper.value = { ...paper.value, contributions, ai_pending }
+    } catch {
+      if (job.value === id && paper.value) paper.value = { ...paper.value, ai_pending:false }
+      return
+    }
+  }
+}
 async function loadJob(id) {
-  filter.value = laterError.value = ''
+  laterError.value = ''
   later.value = []
-  latest.value = expanded.value = more.value = loadingLater.value = false
+  loadingLater.value = false
   job.value = id
   history.replaceState(null, '', '?job=' + id)
   busy.value = true
@@ -389,7 +347,9 @@ async function loadJob(id) {
       if (state.status === 'failed') throw Error(state.message)
       if (finished) {
         ready.value = true
-        message.value = state.status === 'partial' ? '部分资料未获取，已保留可用结果' : ''
+        message.value = ''
+        if (paper.value.online && (paper.value.openalex || paper.value.doi)) follow()
+        if (paper.value.ai_pending) refreshContributions(id)
         return
       }
       await new Promise((resolve) => setTimeout(resolve, 800))
@@ -482,7 +442,6 @@ function upload(event) {
   event.target.value = ''
   if (file) {
     navigate('文献搜索')
-    localPdf.value = URL.createObjectURL(file)
     submit(file)
   }
 }
@@ -498,14 +457,16 @@ async function submit(file) {
   body.append('links', links.value)
   body.append('online', file ? online.value : true)
   try {
-    if (!file && localPdf.value) {
-      URL.revokeObjectURL(localPdf.value)
-      localPdf.value = ''
-    }
     const next = (
       file ? await sendFile(body) : await api('', { method: 'POST', body })
     ).id
     if (job.value !== source) return
+    if (file) {
+      percent.value = null
+      navigate('我的文献')
+      uploaded.value = true
+      return
+    }
     job.value = next
     message.value = '正在读取论文'
     percent.value = null
@@ -515,60 +476,16 @@ async function submit(file) {
     busy.value = false
   }
 }
-async function retryMissing() {
-  const id = job.value
-  ready.value = false
-  try {
-    const next = await api('/' + id + '/retry', { method: 'POST' })
-    if (job.value === id) loadJob(next.id)
-  } catch (e) {
-    if (job.value === id) {
-      ready.value = true
-      error.value = e.message
-    }
-  }
-}
 async function openGraph(sample = false) {
   pdfOpen.value = false
   try {
     dataset.value = sample ? undefined : await api('/' + job.value + '/graph')
     if (!sample) {
-      const { center, papers, names } = dataset.value
+      const { papers } = dataset.value
       for (const x of paper.value.refs) {
         if (papers[x.node]) {
           papers[x.node].uses = uses(x)
           papers[x.node].contexts = x.contexts
-        }
-      }
-      // 只合并用户主动加载的后续研究，引用方向始终指向被引论文。
-      for (const x of later.value) {
-        if (papers[x.openalex]) {
-          const refs = papers[x.openalex].refs
-          if (x.openalex !== center && !refs.includes(center)) refs.push(center)
-          continue
-        }
-        const row = (papers[x.openalex] = {
-          title: x.title,
-          year: x.year,
-          urls: x.urls,
-          refs: [center],
-        })
-        for (const layer of ['author', 'keyword']) {
-          row[layer] = [
-            ...new Set(
-              x[layer + 's'].filter(Boolean).map((name) => {
-                const key =
-                  layer +
-                  ':' +
-                  name
-                    .trim()
-                    .toLowerCase()
-                    .replace(/[^\p{L}\p{N}]/gu, '')
-                names[key] = name
-                return key
-              }),
-            ),
-          ]
         }
       }
     }
@@ -624,7 +541,7 @@ async function openGraph(sample = false) {
         />上传后联网补全书目和开放全文</label
       >
       <p>
-        文献搜索会发送标题或标识符。若配置了大模型，还会发送贡献摘录与重点卡片。
+        开启后会将上传论文正文、书目和摘要发送给 DeepSeek 分析贡献。
       </p>
       <nav>
         <button class="primary" @click="settings.close()">完成</button>
@@ -638,15 +555,13 @@ async function openGraph(sample = false) {
         </button>
         <strong>{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
         <span class="head-spacer"></span>
-        <button v-if="paper" :disabled="!ready" class="primary" @click="openGraph()">
+        <button v-if="paper" :disabled="!ready" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
+        <button v-if="paper" class="primary" :disabled="!hasPdf" :title="hasPdf ? '打开原文 PDF' : '当前来源未提供可阅读的 PDF'" @click="openPdf"><BookOpen :size="17"/>进入阅读</button>
         <button v-if="!paper" title="检索设置" aria-label="检索设置" @click="settings.showModal()"><SlidersHorizontal :size="18" /></button>
       </header>
-      <p v-if="paper && message" class="stage" role="status">
-        {{ message }}
-        <button v-if="ready" @click="retryMissing">重新获取缺失资料</button>
-      </p>
+      <p v-if="uploaded && !paper" class="stage" role="status">已加入我的文献</p>
       <div v-if="busy" class="loading" role="status">
         <LoaderCircle :size="30" />{{
           percent !== null ? '上传 PDF　' + percent + '%' : message
@@ -661,6 +576,7 @@ async function openGraph(sample = false) {
       <div v-else-if="!paper && shelf === '文献搜索'" class="home">
         <form @submit.prevent="search(query)">
           <h2>检索学术文献</h2>
+          <p>输入论文标题、标识符或研究问题，查找原文与相关研究。</p>
           <div class="lookup">
             <select v-model="mode" aria-label="检索方式">
               <option value="auto">自动</option>
@@ -685,7 +601,13 @@ async function openGraph(sample = false) {
             </button>
           </div>
           <p>检索来源　OpenAlex、arXiv、Semantic Scholar、Crossref</p>
-          <div class="examples">
+          <div class="examples" v-if="recent.length">
+            <h3>继续阅读</h3>
+            <button v-for="x in recent" :key="x.id" type="button" @click="openFromShelf(x.id)">
+              <BookOpen :size="16"/>{{ x.title }}
+            </button>
+          </div>
+          <div class="examples samples">
             <h3>检索示例</h3>
             <button
               type="button"
@@ -709,68 +631,28 @@ async function openGraph(sample = false) {
         :key="shelf"
         :mode="shelf"
         @open="openFromShelf"
-        @upload="picker.click()"
-        @go-search="navigate('文献搜索')"
       />
       <article v-else>
         <div class="titleblock">
-          <small
-            >{{ paper.venue }}　{{ paper.date || paper.year }}　{{
-              paper.cited != null
-                ? '被引 ' + paper.cited.toLocaleString() + ' 次'
-                : ''
-            }}</small
-          >
           <h1>{{ paper.title }}</h1>
           <div class="authors">
             {{ paper.authors?.join('　') || '作者未提供' }}
           </div>
-          <p>{{ paper.institutions.join('　') }}</p>
+          <p v-if="paper.institutions.length">{{ paper.institutions.join('　') }}</p>
+          <small>{{ [paper.venue, paper.cited != null ? '被引 '+paper.cited.toLocaleString()+' 次' : '', paper.arxiv ? 'arXiv '+paper.arxiv : ''].filter(Boolean).join(' · ') }}</small>
         </div>
         <dl>
           <dt>摘要</dt>
           <dd>{{ paper.abstract || '未获取到原文摘要' }}</dd>
-          <dt>{{ paper.keyword_source === 'title' ? '标题词' : '关键词' }}</dt>
-          <dd class="authors">{{ paper.keywords?.join('； ') || '未提供' }}</dd>
-          <template v-if="paper.doi"
-            ><dt>DOI</dt>
-            <dd>{{ paper.doi }}</dd></template
-          >
+          <dt>关键词</dt>
+          <dd class="authors">{{ paper.keywords?.join('； ') || '未提供' }}{{ paper.keyword_source === 'title' ? '（从标题提取）' : '' }}</dd>
+          <dt>DOI</dt><dd>{{ paper.doi || '未收录' }}</dd>
+          <dt>发表时间</dt><dd>{{ paper.date || paper.year || '未收录' }}</dd>
         </dl>
         <nav class="actions">
           <button :disabled="saving" :aria-pressed="paper.saved" @click="collect">
             <LibraryBig :size="16" />{{ paper.saved ? '移出我的文献' : '加入我的文献' }}
           </button>
-          <button
-            v-if="hasPdf"
-            class="read-pdf"
-            title="在软件内使用内置阅读器阅读原文（支持高亮、批注、缩放与搜索）"
-            @click="openPdf"
-          >
-            <BookOpen :size="16" />阅读 PDF
-          </button>
-          <button
-            class="attach-pdf"
-            :class="{ primary: !hasPdf }"
-            :disabled="pdfSaving"
-            title="重新关联本地 PDF 原件，不影响分析结果、标签、分组和备注"
-            @click="pdfInput.click()"
-          >
-            <Upload :size="15" />{{
-              pdfSaving
-                ? '正在保存原文…'
-                : paper.has_local_pdf
-                  ? '更换原文'
-                  : '补传原文 PDF'
-            }}
-          </button>
-          <input
-            ref="pdfInput"
-            type="file"
-            accept="application/pdf"
-            style="display: none"
-            @change="attachPdf"
-          />
           <a
             v-if="hasPdf"
             :href="pdfDownloadUrl"
@@ -782,25 +664,20 @@ async function openGraph(sample = false) {
             :href="referenceUrl(paper)"
             target="_blank"
             rel="noopener"
-            ><ExternalLink :size="16" />外部来源</a
+            ><ExternalLink :size="16" />跳转原链接</a
           >
           <a
             v-else-if="paper.oa?.some((u) => u?.startsWith('https://'))"
             :href="paper.oa.find((u) => u?.startsWith('https://'))"
             target="_blank"
             rel="noopener"
-            >开放 PDF 来源</a
+            >跳转原链接</a
           >
-          <span v-if="paper.has_local_pdf" class="pdf-saved-note">本地原文已保存</span>
-          <span v-else-if="!hasPdf" class="pdf-saved-note">未获取到开放全文，可补传本地 PDF 直接阅读</span>
         </nav>
-        <h2 v-if="ready || paper.claims.length">核心贡献</h2>
-        <div v-if="ready" class="uses">
-          <button class="link" :disabled="generating" @click="analyzeContributions">
-            {{ generating ? 'DeepSeek Flash 分析中…' : paper.contributions.length ? '重新分析' : '使用 DeepSeek Flash 分析' }}
-          </button>
-          <small>点击后将正文或摘要、参考文献题名和摘要发送给 DeepSeek</small>
-        </div>
+        <h2>论文贡献</h2>
+        <p v-if="paper.ai_pending || generating">DeepSeek Flash 正在分析论文贡献…</p>
+        <p v-else-if="!ready && !error">正在解析论文…</p>
+        <button v-else-if="ready" class="link" @click="analyzeContributions">{{ paper.contributions.length ? '重新分析' : '使用 DeepSeek Flash 分析贡献' }}</button>
         <div class="note" v-for="(item,i) in paper.contributions" :key="i">
           <strong>{{ i + 1 }} · {{ item.title }}</strong>
           <p><small>作者原文　{{ item.quote.page ? '第 '+item.quote.page+' 页' : '摘要' }}</small></p>
@@ -816,98 +693,45 @@ async function openGraph(sample = false) {
           <p><small>AI 补充 · DeepSeek Flash</small></p>
           <p>{{ item.explanation }}</p>
         </div>
-        <template v-if="!paper.contributions.length && paper.claims.length">
-          <div class="note" v-for="(claim, i) in paper.claims" :key="i">
-            <small>{{ claim.page ? '第 ' + claim.page + ' 页 · ' : '' }}{{ claim.section }}</small>
-            <p>{{ claim.text }}</p>
-            <details v-if="claim.related.length">
-              <summary>同句引用 · {{ claim.related.length }}</summary>
-              <div v-for="r in claim.related" :key="r">
-                <button class="link" @click="explore(paper.refs[r])">
-                  [{{ paper.refs[r].numbers?.[0] || r + 1 }}] {{ paper.refs[r].title }} →
-                </button>
-                <p v-if="paper.refs[r].abstract">{{ paper.refs[r].abstract }}</p>
-              </div>
-            </details>
+        <div class="bibliography">
+          <div v-for="(list,label) in {'参考文献':paper.refs, '施引文献':later}" :key="label">
+            <h2>{{ label }}</h2>
+            <p v-if="label==='施引文献' && loadingLater">正在查询…</p>
+            <button v-else-if="label==='施引文献' && laterError" class="link" @click="follow">查询失败，重新加载</button>
+            <button v-else-if="label==='施引文献' && !paper.online && !list.length && (paper.openalex || paper.doi)" class="link" @click="follow">联网查询施引文献</button>
+            <p v-else-if="!list.length">暂无{{ label }}</p>
+            <button v-for="(x,i) in list.slice(0,10)" :key="x.node || x.openalex || i" class="citation" :title="x.title" @click="explore(x)">
+              <span>[{{ x.numbers?.[0] || i+1 }}]</span><span>{{ x.title }}{{ x.year ? ' · '+x.year : '' }}</span>
+            </button>
           </div>
-          <div class="note" v-if="paper.synthesis">
-            <strong>AI 解读</strong>
-            <p>{{ paper.synthesis }}</p>
-            <small v-for="(title, i) in paper.card_titles" :key="i"
-              >[R{{ i + 1 }}] {{ title }}<br
-            /></small>
-          </div>
-        </template>
-        <h2>参考文献 <span>{{ paper.refs.length }}</span></h2>
-        <div class="uses" v-if="paper.refs.some((x) => uses(x).length)">
-                  <button :aria-pressed="!filter" @click="filter=''; expanded=false">全部</button>
-                  <button v-for="(color,name) in intents" :key="name" :style="{color}"
-                    :aria-pressed="filter===name" @click="filter=name; expanded=false">
-                    {{ name }} {{ paper.refs.filter(x=>x.contexts.some(h=>h.intent===name)).length }}
-                  </button>
-                </div>
-        <ol>
-                  <li v-for="x in filtered.slice(0, expanded ? undefined : 10)" :key="x.node"
-                      :value="x.numbers?.[0] || paper.refs.indexOf(x)+1">
-                    <a :href="referenceUrl(x)" target="_blank" rel="noopener">{{ x.title }} <ExternalLink :size="14"/></a>
-                    <small>{{ x.authors?.slice(0,3).join('，') }}　{{ x.year }}</small>
-                    <div class="uses">
-                      <span class="tag" v-for="u in uses(x)" :key="u.name" :style="{color:intents[u.name]}">{{ u.name }} × {{ u.count }}</span>
-                      <button @click="explore(x)">阅读详情 →</button>
-                    </div>
-                    <details v-if="x.contexts.length">
-                      <summary>查看 {{ x.contexts.length }} 处正文引用</summary>
-                      <div class="note" v-for="(h,i) in x.contexts" :key="i">
-                        <small :style="{color:intents[h.intent]}">{{ h.intent }}　{{ h.page ? '第 '+h.page+' 页' : '' }} {{ h.section }}</small>
-                        <p>{{ h.text }}</p>
-                      </div>
-                    </details>
-                    <details v-if="x.abstract"><summary>文献摘要</summary>{{ x.abstract }}</details>
-                  </li>
-                </ol>
-        <button v-if="filtered.length > 10" class="expand" @click="expanded = !expanded">
-                  {{ expanded ? '收起参考文献' : '展开其余 '+(filtered.length-10)+' 篇' }}
-                </button>
-        <details
-          ref="laterPanel"
-          v-if="ready && (paper.openalex || paper.doi)"
-          @toggle="$event.target.open && !later.length && follow(latest)"
-        >
-                  <summary>后续研究 · 联网查看引用本文的论文</summary>
-                  <div class="uses">
-                    <button :disabled="loadingLater" :aria-pressed="!latest" @click="follow(false)">高被引</button>
-                    <button :disabled="loadingLater" :aria-pressed="latest" @click="follow(true)">最新发表</button>
-                  </div>
-                  <ol><li v-for="x in later" :key="x.openalex">
-                    <button class="link" @click="explore(x)">{{ x.title }}</button>
-                    <small>{{ x.year }} {{ x.cited == null ? '' : '· 被引 '+x.cited+' 次' }}</small>
-                  </li></ol>
-                  <p v-if="loadingLater">正在查询 OpenAlex…</p>
-                  <p v-else-if="laterError">{{ laterError }}</p>
-                  <p v-else-if="!later.length">OpenAlex 暂无后续研究</p>
-                  <button class="expand" v-if="more && !loadingLater" @click="follow(latest, later.length/10+1)">查看更多</button>
-                </details>
+        </div>
       </article>
       <p v-if="(paper || results) && error" role="alert">{{ error }}</p>
     </div>
   </div>
   <Teleport to="body">
-    <div v-if="pdfOpen && hasPdf" class="pdf-reader-overlay" role="dialog" aria-label="原文 PDF 阅读器">
+    <div v-if="pdfOpen && hasPdf && paper" class="pdf-reader-overlay" role="dialog" aria-label="原文 PDF 阅读器">
       <header class="pdf-reader-bar">
         <button class="pdf-back" title="关闭内置阅读器，返回论文详情" @click="pdfOpen = false">
           <ArrowLeft :size="16" />返回论文详情
         </button>
         <strong :title="paper.title">{{ paper.title }}</strong>
+        <button :aria-pressed="chatOpen" title="展开或折叠 AI 对话" @click="chatOpen=!chatOpen"><PanelRight :size="17"/>AI 对话</button>
         <a :href="pdfDownloadUrl" download="paper.pdf" class="pdf-dl">
           <Download :size="15" />下载 PDF
         </a>
       </header>
+      <div class="reading-area">
       <iframe
         :src="pdfFrameUrl"
         class="pdf-frame"
         title="内置 PDF 阅读器"
         allow="fullscreen"
       ></iframe>
+      <div v-show="chatOpen" class="split" role="separator" aria-label="调整对话栏宽度" aria-orientation="vertical"
+        @pointerdown="$event.currentTarget.setPointerCapture($event.pointerId)" @pointermove="resizeChat"></div>
+      <ChatPanel v-show="chatOpen" :style="{width:'min('+chatWidth+'px,46vw)'}" :job="job"/>
+      </div>
     </div>
   </Teleport>
 </template>
@@ -926,7 +750,7 @@ article,
   overflow-wrap: anywhere;
 }
 article {
-  max-width: 900px;
+  max-width: 1020px;
 }
 h1 {
   font-size: clamp(26px, 4vw, 38px);
@@ -1021,7 +845,8 @@ a {
   height: 68px;
 }
 .workspace header strong {
-  font-size: 18px;
+  font:600 18px system-ui;
+  margin:0;
 }
 .workspace header small {
   margin-left: auto;
@@ -1029,8 +854,8 @@ a {
   color: #657987;
 }
 .home form {
-  margin: 32px 0;
-  max-width: 870px;
+  margin: clamp(28px,7vh,80px) auto;
+  max-width: 850px;
 }
 .home p {
   font-size: 13px;
@@ -1080,11 +905,14 @@ a {
   background: white;
   border: 0;
   border-right: 1px solid #d6e2df;
-  padding: 5px 8px 5px 0;
+  margin-right: 4px;
+  flex: 0 0 86px;
+  padding: 5px 12px 5px 0;
 }
 .lookup input {
   flex: 1;
   min-width: 0;
+  padding-left: 4px;
   font-size: 16px;
 }
 .lookup input::placeholder {
@@ -1236,19 +1064,20 @@ progress {
   }
 }
 article {
-  max-width: 1020px;
   font-size: 16px;
   line-height: 1.9;
 }
 .titleblock {
-  text-align: left;
+  text-align: center;
   margin-bottom: 32px;
 }
 .titleblock small {
   display: block;
   color: #566f77;
 }
+.titleblock .authors { font-size:17px; margin: 0 auto 8px; max-width: 780px }
 .titleblock h1 {
+  font-family: Georgia, "Songti SC", SimSun, serif;
   font-size: clamp(25px, 3vw, 36px);
   line-height: 1.45;
   margin: 14px 0 20px;
@@ -1269,28 +1098,6 @@ dd {
   margin: 0;
   color: #425565;
 }
-.uses {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0;
-  align-items: center;
-}
-.uses button,
-.tag {
-  font-size: 13px;
-  padding: 5px 10px;
-  border-radius: 7px;
-  background: #eff4f6;
-}
-.uses button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1.5px currentColor;
-}
-details {
-  margin: 10px 0;
-  line-height: 1.65;
-}
-summary,
 .link {
   cursor: pointer;
   color: #08776f;
@@ -1303,6 +1110,7 @@ summary,
   margin: 10px 0;
   overflow-wrap: anywhere;
 }
+.note strong { font:600 17px/1.6 system-ui; color:#143c40 }
 .note p {
   margin: 4px 0;
   white-space: pre-wrap;
@@ -1319,43 +1127,18 @@ summary,
   align-items: center;
   gap: 6px;
 }
-.actions .read-pdf {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  background: #08776f;
-  color: #ffffff;
-  padding: 10px 20px;
-  border-radius: 8px;
-  font-weight: 600;
-}
-.actions .read-pdf:hover {
-  background: #065e58;
-  color: #ffffff;
-}
-.actions .attach-pdf {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 14px;
-  border: 1px solid #cfe2de;
-  border-radius: 8px;
-  color: #08776f;
-  font-size: 13px;
-}
-.actions .attach-pdf:hover {
-  background: #edf7f5;
-}
-.actions .attach-pdf.primary {
-  background: #08776f;
-  border-color: #08776f;
-  color: #ffffff;
-  font-weight: 600;
-}
-.pdf-saved-note {
-  font-size: 12px;
-  color: #6a7f8a;
-}
+.home h2 { font-size:30px; margin:0; letter-spacing:-.6px }
+.samples { display:grid; grid-template-columns:1fr 1fr; column-gap:26px }
+.samples h3 { grid-column:1/-1 }
+.examples:not(.samples) svg { margin:0 7px 0 0 }
+.bibliography { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:32px; margin:24px 0 }
+.citation { width:100%; align-items:baseline; text-align:left; font-size:14px; line-height:1.5; border-top:1px solid var(--line); border-radius:0; padding:12px 4px }
+.citation span:first-child { color:#08776f; min-width:26px }
+.citation span:last-child { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.reading-area { display:flex; flex:1; min-height:0 }
+.split { flex:none; width:6px; cursor:col-resize; touch-action:none; background:#e8eeee }
+.split:hover,.split:active { background:#119486 }
+@media(max-width:760px) { .bibliography,.samples { grid-template-columns:1fr } }
 .pdf-reader-overlay {
   position: fixed;
   inset: 0;
@@ -1377,7 +1160,8 @@ summary,
 .pdf-reader-bar strong {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font:600 13px system-ui;
+  margin:0;
   color: #2a4653;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1407,44 +1191,26 @@ summary,
 }
 .pdf-frame {
   flex: 1;
-  width: 100%;
+  min-width: 0;
   border: 0;
   display: block;
 }
 header .primary {
-  margin-left: auto;
   background: #08776f;
   padding: 12px 22px;
 }
 article h2 {
   font: 650 22px system-ui;
 }
-h2 span,
-li small {
-  color: #687883;
-  font-size: 14px;
-}
-li {
-  padding: 10px 0;
-  border-bottom: 1px solid #edf1f3;
-}
-li a {
-  display: block;
-}
-li svg {
-  vertical-align: middle;
-}
-.expand {
-  margin: 18px auto;
-  padding: 8px 20px;
-  background: #e4f4f0;
-  color: #08776f;
-}
 @media (max-width: 600px) {
   header .primary {
     padding: 10px;
     font-size: 13px;
   }
+  .samples span { min-width:60px }
+  .workspace header { gap:7px }
+  .workspace header strong { font-size:14px }
+  .workspace header:has(.primary) strong { display:none }
   .return {
     display: none;
   }

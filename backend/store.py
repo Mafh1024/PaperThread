@@ -216,8 +216,10 @@ def save_library_meta(id, fields, create_saved=False):
 
     if srow or create_saved:
         s_created, _ = _timestamps(sraw, now)
+        last_open = rraw if isinstance(rraw, dict) else sraw
         s_payload = dict(clean, title=_title_of(sraw) or _title_of(rraw) or fallback_title,
-                         created_at=s_created)
+                         created_at=s_created,
+                         read_at=last_open.get("read_at") if isinstance(last_open, dict) else None)
         save("saved", id, s_payload)
     if rrow:
         r_created, r_read = _timestamps(rraw, now)
@@ -280,7 +282,7 @@ def reading_items(saved=False):
             read_seconds=meta["read_seconds"],
             group=meta["group"],
             pinned=meta["pinned"],
-            read_at=r_read,
+            read_at=raw.get("read_at") if saved and isinstance(raw, dict) else r_read,
             created_at=s_created if saved else _timestamps(raw, updated)[0],
             saved=s_entry is not None,
             venue=root.get("venue") or "",

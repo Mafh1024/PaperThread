@@ -1,12 +1,13 @@
 """DeepSeek 只选择证据和解释，原句、页码及文献题名从解析结果取回。"""
 import json
-import os
 import re
 from pathlib import Path
 
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, StrictInt, ValidationError
+
+from .sources import env_setting
 
 
 class Contribution(BaseModel):
@@ -21,7 +22,7 @@ class Answer(BaseModel):
 
 
 def api_key():
-    if key := os.getenv("DEEPSEEK_API_KEY"):
+    if key := env_setting("DEEPSEEK_API_KEY"):
         return key.strip()
     # 本机开发时从工作区说明读取，不复制到仓库或前端。
     path = Path(__file__).resolve().parents[2] / "AGENTS.md"

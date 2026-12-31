@@ -1096,3 +1096,51 @@ def test_attach_pdf_to_existing_job_and_annotations():
         assert client.put(f"/api/pdf/{pid}/annotations", json=annots).json() == {"saved": True}
         assert client.get(f"/api/pdf/{pid}/annotations").json() == annots
         assert client.put("/api/pdf/missingjob/annotations", json=annots).status_code == 404
+
+
+def test_upload_collects_and_generates_contributions(monkeypatch):
+    from backend import contributions
+
+    async def parsed(*args):
+        return "partial"
+
+    async def generate(data):
+        return [{"title": data["root"]["title"]}]
+
+    monkeypatch.setattr(api, "analyze", parsed)
+    monkeypatch.setattr(contributions, "generate", generate)
+    with TestClient(api.app) as client:
+        for online in (False, True):
+            job = client.post("/api/jobs", files={"file": ("study.pdf", pdf())},
+                              data={"online": online}).json()["id"]
+            assert client.get(f"/api/paper/{job}").json()["saved"]
+            for _ in range(100):
+                if store.read("job", job)["status"] == "partial" and not store.read("ai_pending", job):
+                    break
+                time.sleep(0.02)
+            assert bool(store.read("contributions", job)) == online
+            assert store.read("job", job)["status"] == "partial"
+
+
+def test_chat_includes_page_and_attachment(monkeypatch):
+    import json
+    from backend import chat
+
+    def reply(url, **kwargs):
+        messages = kwargs["json"]["messages"]
+        material = json.loads(messages[1]["content"])
+        assert "[第1页]" in material["text"]
+        assert material["attachments"][0]["text"] == "note 123"
+        assert messages[-1]["content"] == "请解释"
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": "说明"}}]})
+
+    monkeypatch.setattr(chat, "api_key", lambda: "test")
+    monkeypatch.setattr(chat.httpx, "post", reply)
+    store.save("parsed", "demo", {"root": LocalFallback.parse(pdf())})
+    with TestClient(api.app) as client:
+        data = {"question": "请解释"}
+        res = client.post("/api/chat/demo", data=data, files={"files": ("a.txt", b"note 123")})
+        assert res.json() == {"answer": "说明"}
+        assert client.post("/api/chat/demo", data=data, files={"files": ("a.bin", b"x")}).status_code == 422
+        assert client.post("/api/chat/demo", data={**data, "history": '[{"role":"system","content":"x"}]'}).status_code == 422

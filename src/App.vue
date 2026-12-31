@@ -11,7 +11,6 @@ import { Strata } from 'kgstrata'
 import {
   Layers,
   Search,
-  Database,
   Orbit,
   Sun,
   Moon,
@@ -109,18 +108,17 @@ function toggleRotation() {
   rotating.value = !rotating.value
   viewer.setIdleRotate(rotating.value)
 }
-const direction = ref(''), purpose = ref(''), path = ref([])
+const path = ref([])
 function open(id, remember = true) {
   if (!id) return
   if (center.value !== id) {
     if (remember) path.value.push(center.value)
-    direction.value = purpose.value = ''
   }
   query.value = ''
   panel.value?.scrollTo(0, 0)
   center.value = id
   selected.value = ''
-  graph.value = buildGraph(data.value, id, null, direction.value, purpose.value)
+  graph.value = buildGraph(data.value, id, null)
   const issues = viewer.setData(graph.value)
   if (issues.length) console.warn(issues)
   reset(0)
@@ -130,17 +128,11 @@ function pick(id) {
   if (mode.value && mode.value !== layer) show(layer)
   if (graph.value.nodes.some((n) => n.id === id)) viewer.select(id)
   else {
-    graph.value = buildGraph(data.value, center.value, id, direction.value, purpose.value)
+    graph.value = buildGraph(data.value, center.value, id)
     viewer.setData(graph.value)
     reset(0)
     viewer.select(id)
   }
-}
-function relation(id) {
-  if (!paper.value) return t('关联', 'Related')
-  if (paper.value.refs.includes(id)) return t('引用 →', 'Cites →')
-  if (paper.value.incoming.includes(id)) return t('被引 ←', 'Cited by ←')
-  return t('同图', 'In view')
 }
 onMounted(async () => {
   try {
@@ -228,12 +220,6 @@ onUnmounted(() => {
         </p>
       </div>
     </div>
-    <small v-if="graph"
-      ><Database :size="15" />{{
-        dataset && !dataset.sample ? t('本次分析', 'Analysis') : 'OpenAlex'
-      }}
-      · {{ ids.length.toLocaleString() }}{{ t(' 篇', ' papers') }}</small
-    >
     <button
       class="theme"
       :title="light ? t('暗色模式', 'Dark mode') : t('亮色模式', 'Light mode')"
@@ -273,21 +259,8 @@ onUnmounted(() => {
           </button>
         </div>
         <div class="directions" v-if="!mode || mode === 'paper'">
-                  <button v-if="path.length" @click="open(path.pop(),false)">← {{ t('上一步','Back') }}</button>
-                  <select v-if="data.papers[center].incoming.length" v-model="direction"
-                    @change="purpose='';open(center)" :aria-label="t('引用方向','Direction')">
-                    <option value="">{{ t('综合','Both') }}</option>
-                    <option value="refs">{{ t('参考文献','References') }}</option>
-                    <option value="incoming">{{ t('后续研究','Citing papers') }}</option>
-                  </select>
-                  <template v-if="center===data.center && data.papers[center].refs.some(id=>data.papers[id].uses?.length)">
-                    <button v-for="(color,name) in intents" :key="name" :aria-pressed="purpose===name"
-                      :disabled="!data.papers[center].refs.some(id=>data.papers[id].uses?.some(u=>u.name===name))"
-                      :style="{color}" @click="purpose=purpose===name?'':name;direction='';open(center)">
-                      ● {{ t(name, {'研究背景':'Background','方法采用':'Method','结果对比':'Comparison'}[name]) }}
-                    </button>
-                  </template>
-                </div>
+          <button v-if="path.length" @click="open(path.pop(),false)">← {{ t('上一步','Back') }}</button>
+        </div>
         <div class="tools">
           <button :title="t('重置视角', 'Reset view')" @click="reset()">
             <RotateCcw :size="18" />
@@ -329,7 +302,7 @@ onUnmounted(() => {
         <h2>{{ paper.title }}</h2>
         <small
           >{{ paper.year || t('年份缺失', 'Year unknown') }} ·
-          {{ paper.evidence_level }}
+          {{ [paper.author.length ? paper.author.length + t(" 位作者", " authors") : "", paper.evidence_level?.split("，")[0]].filter(Boolean).join(" · ") }}
           <a
             v-if="!dataset || /^W\d+$/.test(current)"
             :href="'https://openalex.org/' + current"
@@ -340,24 +313,20 @@ onUnmounted(() => {
           {{ t('以此论文为中心', 'Explore this paper') }}
           <ArrowUpRight :size="15" />
         </button>
-        <div class="stats">
-          <div>
-            {{ t('样本内引用', 'References in sample')
-            }}<strong>{{ paper.refs.length }}</strong>
-          </div>
-          <div>
-            {{ t('样本内被引', 'Citations in sample')
-            }}<strong>{{ paper.incoming.length }}</strong>
-          </div>
-        </div>
-        <div v-for="key in ['keyword', 'author']" :key="key" :class="key">
+        <div v-for="key in ['keyword', 'refs', 'author']" :key="key" :class="key">
           <h3>
-            <component :is="key === 'keyword' ? Tags : Users" :size="16" />{{
-              key === 'keyword' ? t('关键词', 'Keywords') : t('作者', 'Authors')
+            <component :is="key === 'keyword' ? Tags : key === 'refs' ? BookOpen : Users" :size="16" />{{
+              key === 'keyword' ? t('关键词', 'Keywords') : key === 'refs' ? t('参考文献', 'References') : t('作者', 'Authors')
             }}
             · {{ paper[key].length }}
           </h3>
-          <div class="chips">
+          <div v-if="key === 'refs'" class="ref-list">
+            <button class="row" v-for="(id,i) in paper.refs" :key="id" @click="current === center ? pick(id) : open(id)">
+              <span>[{{ i+1 }}]</span>{{ data.papers[id].title }}
+            </button>
+            <small v-if="!paper.refs.length">{{ t('暂无数据', 'No data') }}</small>
+          </div>
+          <div v-else class="chips">
             <button v-for="id in paper[key]" :key="id" @click.stop="pick(id)">
               {{ data.names[id] }}</button><small v-if="!paper[key].length">{{
               t('暂无数据', 'No data')
@@ -375,16 +344,10 @@ onUnmounted(() => {
           {{ h.intent }} · {{ h.page ? 'p. ' + h.page : h.section }}　{{ h.text }}
         </p>
       </details>
-      <h3>{{ t('图中相关论文', 'Related papers') }} · {{ related.length }}</h3>
-      <button class="row" v-for="n in related" :key="n.id" @click="pick(n.id)">
-        <span>{{ relation(n.id) }}</span>{{ data.papers[n.id].title }}
-      </button>
-      <small>{{
-        t(
-          '图中仅展示部分关联节点。引用方向为施引论文 → 被引论文。',
-          'Showing selected nodes. Arrows point from citing to cited papers.',
-        )
-      }}</small>
+      <template v-if="!paper">
+        <h3>{{ t('关联论文', 'Related papers') }} · {{ related.length }}</h3>
+        <button class="row" v-for="n in related" :key="n.id" @click="pick(n.id)">{{ data.papers[n.id].title }}</button>
+      </template>
     </aside>
   </main>
 </template>

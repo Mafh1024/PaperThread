@@ -35,12 +35,8 @@ export function indexPapers({ papers, names }) {
   return ids
 }
 
-export function buildGraph({ papers, names, center: origin }, center, extra, direction = '', purpose = '') {
-  const root = papers[center]
-  const refs = direction === 'incoming' ? [] : root.refs.filter(id =>
-    !purpose || papers[id].uses?.some(u => u.name === purpose))
-  const incoming = direction === 'refs' || purpose ? [] : root.incoming
-  const ids = [...new Set([center, ...refs.slice(0, 6), ...incoming, ...refs])].slice(0, 13)
+export function buildGraph({ papers, names }, center, extra) {
+  const ids = [...new Set([center, ...papers[center].refs])]
   const nodes = [],
     relations = []
   function add(id, layer, label) {
@@ -54,30 +50,20 @@ export function buildGraph({ papers, names, center: origin }, center, extra, dir
   for (const id of ids) {
     const title = papers[id].title
     add(id, 'paper', title.split(':')[0].slice(0, 32))
-    for (const target of papers[id].refs) {
-      if (ids.includes(target))
-        relations.push({ source: id, target, type: id === origin
-          ? purpose || papers[target].uses?.[0]?.name || '引用' : '引用' })
+    if (id !== center) {
+      relations.push({ source: center, target: id, type: papers[id].uses?.[0]?.name || '引用' })
     }
   }
 
   for (const layer of ['keyword', 'author']) {
-    // Cover each paper first, then prioritize shared nodes within the displayed set.
+    // 论文层保留全部书目，其他层优先显示高频节点。
     const lists = ids.map((id) => papers[id][layer])
     const counts = new Map()
     for (const key of lists.flat()) counts.set(key, (counts.get(key) || 0) + 1)
     const ranked = [...counts.keys()].sort(
       (a, b) => counts.get(b) - counts.get(a),
     )
-    const keys = new Set(
-      lists
-        .filter((l) => l.length)
-        .map((l) => ranked.find((k) => l.includes(k))),
-    )
-    for (const key of ranked) {
-      if (keys.size >= (layer === 'author' ? 22 : 18)) break
-      keys.add(key)
-    }
+    const keys = new Set(ranked.slice(0, layer === 'author' ? 22 : 18))
     if (counts.has(extra)) keys.add(extra)
     for (const key of keys) add(key, layer, names[key])
     const pairs = new Map()

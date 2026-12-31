@@ -13,6 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, HttpUrl, TypeAdapter
 
+from .chat import router as chat_router
 from .analysis import analyze, deepseek_key
 from .sources import Fetch, env_setting, reason, OpenAlexClient, alex
 from .graph import identity
@@ -56,6 +57,17 @@ async def lifespan(app):
     async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
         fetch = app.state.fetch = Fetch(client)
 
+        pending = set()
+
+        async def auto_analyze(id):
+            try:
+                await contributions(id)
+            except Exception:
+                # 生成失败不影响已完成的解析，详情页仍可手动重试。
+                pass
+            finally:
+                save("ai_pending", id, False)
+
         async def worker():
             while True:
                 id, args = await app.state.queue.get()
@@ -66,6 +78,12 @@ async def lifespan(app):
                 try:
                     progress("提取正文和参考文献")
                     status = await analyze(id, *args, progress, fetch)
+                    _, upload, _, _, online = args
+                    if upload and online:
+                        save("ai_pending", id, True)
+                        analysis = asyncio.create_task(auto_analyze(id))
+                        pending.add(analysis)
+                        analysis.add_done_callback(pending.discard)
                     save("job", id, dict(status=status, message="分析完成"))
                 except Exception as e:
                     save("job", id, dict(status="failed", message=reason(e)))
@@ -77,10 +95,13 @@ async def lifespan(app):
             yield
         finally:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            for analysis in pending:
+                analysis.cancel()
+            await asyncio.gather(task, *pending, return_exceptions=True)
 
 
 app = FastAPI(title="PaperThread", lifespan=lifespan)
+app.include_router(chat_router)
 
 
 @app.post("/api/jobs", status_code=202)
@@ -114,6 +135,9 @@ async def submit(
         refs = root.pop("refs", [])
         save("parsed", id, dict(root=root, refs=refs))
         record_reading(id, root["title"])
+        if data:
+            save("online", id, online)
+            save_library_meta(id, {}, create_saved=True)
     save("job", id, dict(status="queued", message="等待分析"))
     app.state.queue.put_nowait((id, (query, data, urls, k, online)))
     return {"id": id}
@@ -466,6 +490,8 @@ def paper(id: str):
         saved=read("saved", id) is not None,
         has_local_pdf=bool(local_pdf_path(id) and local_pdf_path(id).is_file()),  # noqa: E501
         claims=claims,
+        online=read("online", id) is not False,
+        ai_pending=bool(read("ai_pending", id, 180)),
         contributions=read("contributions", id) or [],
         synthesis=report.get("synthesis"),
         card_titles=[c["title"] for c in report.get("cards", [])],
