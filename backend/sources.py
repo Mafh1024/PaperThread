@@ -29,6 +29,25 @@ def pdf_path(url):
     return Path(".pdf-cache") / (key(url) + ".pdf")
 
 
+def candidate_pdf_urls(root: dict | None) -> list[str]:
+    """按优先级提取允许域名内的候选 HTTPS PDF 地址并去重。"""
+    if not isinstance(root, dict):
+        return []
+    raw = [
+        root.get("pdf"),
+        f"https://arxiv.org/pdf/{root['arxiv']}" if root.get("arxiv") else None,
+        *(root.get("oa") or []),
+    ]
+    out = []
+    for url in raw:
+        if not url or not isinstance(url, str):
+            continue
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.netloc in HOSTS and url not in out:
+            out.append(url)
+    return out
+
+
 class SourceUnavailable(RuntimeError):
     """上游数据源因配额耗尽或持续限流进入熔断冷却，调用方应快速跳过而非逐条等待。"""
 
@@ -71,8 +90,10 @@ class Fetch:
 
     @staticmethod
     def _interval(host):
-        if host.endswith("arxiv.org"):
+        if host == "export.arxiv.org":
             return 3.1
+        if host == "arxiv.org":
+            return 0.4
         if "semanticscholar" in host:
             return 1.0
         if host == "api.crossref.org":
@@ -102,7 +123,9 @@ class Fetch:
         host = urlsplit(url).hostname
         cache = key([url, params, "parser6"] if pdf else [url, params])
         if (v := read("pdf" if pdf else "response", cache, 86400)) is not None:
-            return v
+            # 数据库命中 PDF 缓存时确认实体文件仍存在，避免缓存被清后无法读取/预览。
+            if not pdf or pdf_path(url).is_file():
+                return v
         lane = self._lane(url, params)
         for attempt in range(2):
             slot = await self._reserve_slot(lane, host)

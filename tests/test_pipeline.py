@@ -888,7 +888,7 @@ def test_flash_original_quote_and_sparse_numbers(monkeypatch):
 
     async def mock_post(self, url, **kwargs):
         assert kwargs["json"]["model"] == "deepseek-flash"
-        answer = dict(contributions=[dict(title="方法", sentence=0, references=[9, 7], explanation="解读")])
+        answer = dict(summary="本文提出了一种新的方法（Method）。\n显著提升了实验效果。", references=[9, 7])
         return httpx.Response(200, request=httpx.Request("POST", url),
                               json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
@@ -896,8 +896,8 @@ def test_flash_original_quote_and_sparse_numbers(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
     parsed = dict(root=dict(title="Study", abstract="Original text."),
                   refs=[dict(title="B", numbers=[9]), dict(title="A", numbers=[2])])
-    item = asyncio.run(generate(parsed))[0]
-    assert item["quote"]["text"] == "Original text."
+    item = asyncio.run(generate(parsed))
+    assert "\n" not in item["summary"] and "(Method)" not in item["summary"]
     assert item["related"] == [1]
 
 
@@ -1105,7 +1105,7 @@ def test_upload_collects_and_generates_contributions(monkeypatch):
         return "partial"
 
     async def generate(data):
-        return [{"title": data["root"]["title"]}]
+        return {"summary": "本文提出了一种新方法。", "related": []}
 
     monkeypatch.setattr(api, "analyze", parsed)
     monkeypatch.setattr(contributions, "generate", generate)
@@ -1144,3 +1144,251 @@ def test_chat_includes_page_and_attachment(monkeypatch):
         assert res.json() == {"answer": "说明"}
         assert client.post("/api/chat/demo", data=data, files={"files": ("a.bin", b"x")}).status_code == 422
         assert client.post("/api/chat/demo", data={**data, "history": '[{"role":"system","content":"x"}]'}).status_code == 422
+
+
+def test_nested_groups_multi_membership_and_merge():
+    for pid in ["alpha", "beta"]:
+        store.record_reading(pid, pid)
+        store.save_library_meta(pid, {"note": "保留", "read_seconds": 86}, create_saved=True)
+    with TestClient(api.app) as client:
+        for name, parent in [("课程", ""), ("精读", "课程"), ("作业", ""), ("归档", "")]:
+            assert client.post("/api/groups", json={"name": name, "parent": parent}).is_success
+        assert client.patch("/api/groups", json={"old": "课程", "name": "课程", "parent": "精读"}).status_code == 422
+        assert client.patch("/api/groups", json={"old": "作业", "name": "作业", "shift": -1}).json()["groups"][0] == "作业"
+
+        def change(action, target="", source="", ids=None):
+            return client.post("/api/library/groups", json={
+                "ids": ids or ["alpha", "beta"], "action": action, "target": target, "source": source})
+
+        assert change("add", "课程").is_success
+        assert change("add", "课程").is_success
+        assert change("add", "精读").is_success
+        assert change("add", "无此组").status_code == 422
+        assert change("clear", ids=["alpha", "missing"]).status_code == 409
+        assert store.read("saved", "alpha")["groups"] == ["课程", "精读"]
+        assert change("move", "作业", "课程", ["alpha"]).is_success
+        assert store.read("saved", "alpha")["groups"] == ["精读", "作业"]
+        assert change("remove", source="作业", ids=["alpha"]).is_success
+        tree = client.patch("/api/groups", json={"old": "课程", "name": "研究"}).json()
+        assert tree["parents"] == {"精读": "研究"}
+        assert client.delete("/api/groups", params={"name": "研究", "merge": "归档"}).is_success
+        assert not client.get("/api/groups").json().get("parents")
+        for kind in ["reading", "saved"]:
+            assert store.read(kind, "alpha")["groups"] == ["精读"]
+            assert store.read(kind, "beta")["groups"] == ["归档", "精读"]
+        assert change("clear").is_success
+        for item in store.reading_items(True):
+            assert not item["groups"] and item["note"] == "保留" and item["read_seconds"] == 86
+
+
+def test_group_upload_and_chat_storage():
+    with TestClient(api.app) as client:
+        client.post("/api/groups", json={"name": "待读"})
+        data = {"online": False, "group": "待读"}
+        pid = client.post("/api/jobs", data=data, files={"file": ("paper.pdf", pdf())}).json()["id"]
+        assert store.read("saved", pid)["groups"] == ["待读"]
+        assert client.post("/api/jobs", data={**data, "group": "不存在"},
+                           files={"file": ("paper.pdf", pdf())}).status_code == 422
+        endpoint = "/api/chat/" + pid
+        messages = [{"role": "user", "content": "请解释"}, {"role": "assistant", "content": "第1页"}]
+        assert client.put(endpoint, json=messages).is_success
+        assert client.get(endpoint).json() == messages
+        assert client.get("/api/chat/other").json() == []
+        assert client.put(endpoint, json=[]).is_success
+        assert client.get(endpoint).json() == []
+
+
+def test_local_preview_does_not_record_a_read_or_fetch_online():
+    pid = "preview01"
+    store.save("parsed", pid, dict(root=dict(title="Preview", authors=[]), refs=[]))
+    with TestClient(api.app) as client:
+        url = f"/api/pdf/{pid}/preview"
+        assert client.get(url).status_code == 404
+        api.save_local_pdf(pid, pdf())
+        preview = client.get(url)
+        assert preview.status_code == 200
+        assert preview.headers["content-type"] == "image/png"
+        thumb = pymupdf.Pixmap(preview.content)
+        assert thumb.width == 720
+        assert not client.get("/api/reading").json()
+        client.put(f"/api/collection/{pid}?saved=true")
+        assert client.get("/api/reading?saved=true").json()[0]["has_local_pdf"]
+        api.save_local_pdf(pid, b"%PDF-broken")
+        assert client.get(url).status_code == 422
+
+def test_library_preview_uses_only_existing_remote_cache(monkeypatch):
+    pid, url = "cached01", "https://arxiv.org/pdf/1706.03762"
+    store.save("parsed", pid, dict(root=dict(title="Cached", authors=[], pdf=url), refs=[]))
+    with TestClient(api.app) as client:
+        async def offline(*args, **kwargs):
+            raise RuntimeError("offline in test")
+
+        monkeypatch.setattr(api.app.state.fetch, "get", offline)
+        client.put(f"/api/collection/{pid}?saved=true")
+        preview = f"/api/pdf/{pid}/preview"
+        assert client.get(preview).status_code == 404
+        cached = api.pdf_path(url)
+        cached.parent.mkdir(exist_ok=True)
+        cached.write_bytes(pdf())
+        item = client.get("/api/reading?saved=true").json()[0]
+        assert item["has_cached_pdf"] and not item["has_local_pdf"]
+        assert client.get(preview).headers["content-type"] == "image/png"
+        # 收藏文献在预览命中缓存后会自动固化到本地 pdfs/{id}.pdf
+        assert api.local_pdf_path(pid).is_file()
+        assert client.get("/api/reading").json() == []
+
+
+def test_parse_ignores_word_metadata_and_extracts_page_title_authors():
+    with pymupdf.open() as doc:
+        doc.set_metadata({"title": "Microsoft Word - 1温忠麟jz14-077-主编特邀_new_.doc", "author": "Administrator"})
+        page = doc.new_page()
+        page.insert_textbox(pymupdf.Rect(40, 30, 560, 60), "DOI: 10.3724/SP.J.1042.2014.00731", fontname="china-s", fontsize=8)
+        page.insert_textbox(pymupdf.Rect(40, 80, 560, 120), "中介效应分析：方法和模型发展*", fontname="china-s", fontsize=17)
+        page.insert_textbox(pymupdf.Rect(40, 130, 560, 155), "温忠麟 1,2 叶宝娟 3", fontname="china-s", fontsize=12)
+        page.insert_textbox(pymupdf.Rect(40, 160, 560, 185), "(1 华南师范大学心理学院, 广州 510631)", fontname="china-s", fontsize=9)
+        page.insert_textbox(
+            pymupdf.Rect(40, 200, 560, 760),
+            "摘要 在心理学和其他社科研究领域，大量实证文章建立中介效应模型。\n关键词 中介效应；间接效应\n" + "正文内容。" * 60,
+            fontname="china-s", fontsize=9,
+        )
+        raw = doc.tobytes()
+    parsed = LocalFallback.parse(raw)
+    assert parsed["title"] == "中介效应分析：方法和模型发展"
+    assert parsed["authors"] == ["温忠麟", "叶宝娟"]
+    assert parsed["doi"] == "10.3724/sp.j.1042.2014.00731"
+
+
+def test_history_deduplication_and_saved_open_moves_to_top():
+    store.save("parsed", "p1", dict(root=dict(title="Alpha Study", doi="10.1000/alpha", authors=["张三", "李四"]), refs=[]))
+    store.save("parsed", "p1_dup", dict(root=dict(title="Alpha Study", doi="10.1000/alpha", authors=["张三", "李四"]), refs=[]))
+    store.save("parsed", "p2", dict(root=dict(title="Beta Study", doi="10.1000/beta", authors=["王五"]), refs=[]))
+    with TestClient(api.app) as client:
+        store.record_reading("p1", "Alpha Study")
+        client.put("/api/collection/p1?saved=true")
+        time.sleep(0.02)
+        store.record_reading("p2", "Beta Study")
+        client.put("/api/collection/p2?saved=true")
+        # 再次记录同一篇论文的另一任务 ID，阅读历史应自动去重且移到最前。
+        time.sleep(0.02)
+        store.record_reading("p1_dup", "Alpha Study")
+        history = client.get("/api/reading").json()
+        assert len(history) == 2
+        assert history[0]["title"] == "Alpha Study"
+        assert history[1]["title"] == "Beta Study"
+
+        # 在「我的文献」中重新点击打开较早收藏的 p1 后，p1 应跃升到最前面。
+        time.sleep(0.02)
+        assert client.post("/api/reading/p1/open").status_code == 200
+        saved = client.get("/api/reading?saved=true").json()
+        assert [x["id"] for x in saved] == ["p1", "p2"]
+
+
+def test_apa_unnumbered_chinese_and_english_refs_and_pdf_outline():
+    raw = _make_pdf_pages([
+        "1 引言\n本文介绍中介效应分析的发展。\n1.1 检验流程\n逐步法与抽样法对比。\n2 模型发展\n多种扩展模型。\n"
+        "参考文献\n"
+        "方杰, 温忠麟, 张敏强, 任皓. (2014). 基于结构方程模型\n的多层中介效应分析. 心理科学进展, 22, 530–539.\n"
+        "温忠麟, 叶宝娟. (2014). 有调节的中介模型检验方法: 竞争还是替补? 心理学报, 46, 714–726.\n"
+        "Baron,\nR.\nM.,\n&\nKenny,\nD.\nA.\n(1986). The moderator-mediator variable distinction in social psychological research. Journal of Personality and Social Psychology, 51, 1173–1182.\n"
+        "Hayes, A. F. (2009). Beyond Baron and Kenny: Statistical mediation analysis in the new millennium. Communication Monographs, 76, 408–420.\n"
+    ])
+    parsed = LocalFallback.parse(raw)
+    refs = parsed["refs"]
+    assert len(refs) == 4
+    assert refs[0]["title"] == "基于结构方程模型的多层中介效应分析" and refs[0]["year"] == 2014
+    assert refs[1]["title"] == "有调节的中介模型检验方法: 竞争还是替补" and refs[1]["year"] == 2014
+    assert refs[2]["title"] == "The moderator-mediator variable distinction in social psychological research" and refs[2]["year"] == 1986
+    assert refs[3]["title"] == "Beyond Baron and Kenny: Statistical mediation analysis in the new millennium" and refs[3]["year"] == 2009
+
+    # 验证无内嵌书签 PDF 的自动章节目录接口。
+    store.save("parsed", "ol01", dict(root=dict(title="Test", authors=[]), refs=[]))
+    api.save_local_pdf("ol01", raw)
+    with TestClient(api.app) as client:
+        res = client.get("/api/pdf/ol01/outline")
+        assert res.status_code == 200
+        titles = [x["title"] for x in res.json()["items"]]
+        assert any("1 引言" in t for t in titles) and any("1.1 检验流程" in t for t in titles)
+        assert any("参考文献" in t for t in titles)
+
+
+def test_cn_abstract_no_colon_year_and_acl_initials_refs():
+    raw = _make_pdf_pages([
+        "心理科学进展 2014, Vol. 22, No. 5, 731–745\n"
+        "摘要 本文系统总结了中介效应分析的最新方法与模型发展，给出完整检验流程。\n"
+        "关键词中介效应; 间接效应; 逐步法\n"
+        "分类号 B841\n"
+        "1 引言\n正文段落。\n"
+        "References\n"
+        "[Socher et al.2013a] Richard Socher, Alex Perelygin, and Jean Wu. Recursive deep models for semantic compositionality. In EMNLP, 2013.\n"
+        "[Bahdanau et al.2015] Dzmitry Bahdanau, Kyunghyun Cho, and Yoshua Bengio. Neural machine translation by jointly learning to align and translate. In ICLR, 2015.\n"
+        "[Bell et al.2014] Bell, S., Upchurch, P., Snavely, N., and Bala, K. Material recognition in the wild. In CVPR, 2014.\n"
+    ])
+    parsed = LocalFallback.parse(raw)
+    assert "关键词" not in parsed["abstract"] and "分类号" not in parsed["abstract"]
+    assert parsed["year"] == 2014
+    assert len(parsed["refs"]) == 3
+    assert parsed["refs"][2]["title"] == "Material recognition in the wild"
+
+
+def test_chat_streaming_sse(monkeypatch):
+    from contextlib import contextmanager
+    import json
+    from backend import chat
+
+    class FakeStream:
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self):
+            yield 'data: ' + json.dumps({"choices": [{"delta": {"content": "你好"}}]})
+            yield 'data: ' + json.dumps({"choices": [{"delta": {"content": "，见第2页"}}]})
+            yield 'data: [DONE]'
+
+    @contextmanager
+    def fake_stream(method, url, **kwargs):
+        assert kwargs["json"]["stream"] is True
+        yield FakeStream()
+
+    monkeypatch.setattr(chat, "api_key", lambda: "test")
+    monkeypatch.setattr(chat.httpx, "stream", fake_stream)
+    store.save("parsed", "stream-demo", {"root": LocalFallback.parse(pdf())})
+    with TestClient(api.app) as client:
+        res = client.post("/api/chat/stream-demo", data={"question": "请总结", "stream": "true"})
+        assert res.status_code == 200
+        assert res.headers["content-type"].startswith("text/event-stream")
+        assert '"delta": "你好"' in res.text
+        assert '"delta": "，见第2页"' in res.text
+        assert "data: [DONE]" in res.text
+
+
+def test_explain_author_and_keyword(monkeypatch):
+    from contextlib import contextmanager
+    import json
+    from backend import chat
+
+    seen = []
+
+    class FakeStream:
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self):
+            yield 'data: ' + json.dumps({"choices": [{"delta": {"content": "简明解释"}}]})
+            yield 'data: [DONE]'
+
+    @contextmanager
+    def fake_stream(method, url, **kwargs):
+        seen.append(kwargs["json"]["messages"])
+        assert kwargs["json"]["max_tokens"] <= 300
+        yield FakeStream()
+
+    monkeypatch.setattr(chat, "api_key", lambda: "test")
+    monkeypatch.setattr(chat.httpx, "stream", fake_stream)
+    store.save("parsed", "exp-demo", {"root": dict(title="Attention Is All You Need", abstract="Transformer architecture.", authors=["Ashish Vaswani"], keywords=["Transformer"])})
+    with TestClient(api.app) as client:
+        r1 = client.post("/api/explain/exp-demo", json={"kind": "keyword", "text": "Transformer"})
+        assert r1.status_code == 200 and '"delta": "简明解释"' in r1.text
+        r2 = client.post("/api/explain/exp-demo", json={"kind": "author", "text": "Ashish Vaswani"})
+        assert r2.status_code == 200 and '"delta": "简明解释"' in r2.text
+        assert "Attention Is All You Need" in seen[0][1]["content"]
+        assert client.post("/api/explain/missing", json={"kind": "keyword", "text": "x"}).status_code == 404

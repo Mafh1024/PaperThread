@@ -1,5 +1,6 @@
 appId: org.paperthread.desktop
 productName: PaperThread
+icon: public/app-icon.png
 directories:
   output: release
 files:

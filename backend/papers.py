@@ -216,12 +216,13 @@ def _looks_like_authors(prefix):
             return False
         if any(w.strip(".").lower() in ("of", "the", "for", "in", "on", "with") for w in words):
             return False
-        if not any(len(w.strip(".")) >= 2 for w in words):
+        # 允许 “Bell, S.” 形式里独立的单字母缩写段，只要整个作者前缀中存在至少一个 2 字母以上姓氏。
+        if not any(len(w.strip(".")) >= 2 for w in words) and not all(len(w.strip(".")) == 1 for w in words):
             return False
         last_word = words[-1].lower().strip(".")
         if len(last_word) >= 2 and last_word in ("the", "of", "for", "on", "in", "with", "an", "and", "to"):
             return False
-    return True
+    return bool(re.search(r"[^\W\d_]{2,}|[\u4e00-\u9fff]", p))
 
 
 def _parse_authors(auth_str):
@@ -255,8 +256,34 @@ def reference(raw, n):
     else:
         tag = re.search(DOCTYPE, raw)
         region = raw[: tag.start()] if tag else raw
+        apa_m = re.search(
+            r"\s*\(\s*(?:(?:19|20)\d{2}[a-z]?|印刷中|in\s+press|forthcoming|n\.d\.)\s*\)\.?\s+",
+            region[:240],
+            re.I,
+        )
+        if not tag and apa_m:
+            apa_prefix = region[: apa_m.start()].rstrip(". ")
+            if 2 <= len(apa_prefix) <= 220 and not re.search(r"http|doi:", apa_prefix, re.I):
+                authors = _parse_authors(apa_prefix)
+                body = region[apa_m.end():].strip()
+                m_end = re.search(r"(?<!\b[A-Z])(?<!\bet al)(?:[.?!]\s+|。)", body)
+                title = _clean_title(body[: m_end.start()] if m_end else body)
+                if len(title) < 5:
+                    title = _clean_title(raw[:160])
+                return dict(
+                    title=title,
+                    raw=raw,
+                    year=year,
+                    authors=authors,
+                    numbers=[n] if n else [],
+                    sources=["bibliography"],
+                    **identifiers(raw),
+                )
         cut = None
-        for m in re.finditer(r"\.", region):
+        for m in re.finditer(r"\.", region[:260]):
+            # 跳过紧跟逗号的姓名缩写句点（如 Bell, S., Upchurch, P.,）
+            if region[m.end() : m.end() + 1] == ",":
+                continue
             prefix = region[: m.start()]
             if _looks_like_authors(prefix):
                 cut = m.end()
@@ -267,29 +294,40 @@ def reference(raw, n):
             title = _clean_title(rest)
         else:
             rest = region[cut:].strip() if cut is not None else ""
-            comma_rest = None
-            if not rest or re.match(r"^[^,\s.]{2,},\s+", rest):
-                # APS/数学信件格式：Authors, Title, Journal Vol, Page (Year)。
-                # 取前 180 字符内最右的合法作者列表逗号边界，兼容逗号分隔的多作者。
-                bounds = [
-                    m for m in re.finditer(r",\s+", raw[:180])
-                    if len(raw[: m.start()]) <= 170 and _looks_like_authors(raw[: m.start()])
-                ]
-                if bounds:
-                    end = bounds[-1].end()
-                    authors = _parse_authors(raw[: bounds[-1].start()])
-                    comma_rest = raw[end:]
-            if comma_rest:
-                m_end = re.search(
-                    r",\s+(?:[A-Z][A-Za-z. ]{1,45}?\s+\d+(?:\([^)]*\))?(?:,\s*[\d-]+)?\s*\(\d{4}\)|\(?\s*(?:19|20)\d{2}\b\s*\)?|arXiv\b|CoRR\b|https?://)",
-                    comma_rest,
-                )
-                title = _clean_title(comma_rest[: m_end.start()] if m_end else comma_rest)
+            # APA 格式：Author(s). (2014). Title. Journal, Vol, Pages.
+            apa_year = re.match(
+                r"^\(\s*(?:(?:19|20)\d{2}[a-z]?|印刷中|in\s+press|forthcoming|n\.d\.)\s*\)\.?\s*",
+                rest,
+                re.I,
+            )
+            if apa_year:
+                body = rest[apa_year.end():].strip()
+                m_end = re.search(r"(?<!\b[A-Z])(?<!\bet al)(?:[.?!]\s+|。)", body)
+                title = _clean_title(body[: m_end.start()] if m_end else body)
             else:
-                m_end = re.search(r"\.\s+(?=In\b|arXiv\b|CoRR\b|(?:19|20)\d{2}\b)", rest)
-                title = _clean_title(rest[: m_end.start()] if m_end else rest)
-                if len(title) < 5:
-                    title = _clean_title(raw[:160])
+                comma_rest = None
+                if not rest or re.match(r"^[^,\s.]{2,},\s+", rest):
+                    # APS/数学信件格式：Authors, Title, Journal Vol, Page (Year)。
+                    # 取前 180 字符内最右的合法作者列表逗号边界，兼容逗号分隔的多作者。
+                    bounds = [
+                        m for m in re.finditer(r",\s+", raw[:180])
+                        if len(raw[: m.start()]) <= 170 and _looks_like_authors(raw[: m.start()])
+                    ]
+                    if bounds:
+                        end = bounds[-1].end()
+                        authors = _parse_authors(raw[: bounds[-1].start()])
+                        comma_rest = raw[end:]
+                if comma_rest:
+                    m_end = re.search(
+                        r",\s+(?:[A-Z][A-Za-z. ]{1,45}?\s+\d+(?:\([^)]*\))?(?:,\s*[\d-]+)?\s*\(\d{4}\)|\(?\s*(?:19|20)\d{2}\b\s*\)?|arXiv\b|CoRR\b|https?://)",
+                        comma_rest,
+                    )
+                    title = _clean_title(comma_rest[: m_end.start()] if m_end else comma_rest)
+                else:
+                    m_end = re.search(r"\.\s+(?=In\b|arXiv\b|CoRR\b|(?:19|20)\d{2}\b)", rest)
+                    title = _clean_title(rest[: m_end.start()] if m_end else rest)
+            if len(title) < 5:
+                title = _clean_title(raw[:160])
     return dict(
         title=title,
         raw=raw,
@@ -357,10 +395,10 @@ def bibliography_start(text):
         # 目录页里的 References 条目后紧跟页码或点引线，排除这类误命中。
         if "...." in " ".join(rows[:5]) or re.fullmatch(r"\d{1,4}", rows[0]):
             continue
-        nums = [int(x) for x in re.findall(r"(?m)^[ \t]*\[(\d+)\]", win[:3000])]
-        yrs = sum(1 for r in rows[:12] if re.search(r"(?:19|20)\d{2}", r))
-        labels = re.findall(r"(?m)^[ \t]*\[([^\W\d_][\w+]{1,9}\d{2}[a-z]?)\]", win)
-        if (nums and nums[0] == 1) or len(labels) >= 3 or (yrs >= 2 and len(rows) >= 3):
+        nums = [int(x) for x in re.findall(r"(?m)^[ \t]*\[(\d+)\]", win[:3500])]
+        yrs = len(re.findall(r"(?:19|20)\d{2}", win[:3500]))
+        labels = re.findall(r"(?m)^[ \t]*\[([^\W\d_][^\]\n]{1,36}\d{2,4}[a-z]?)\]", win[:3500])
+        if (nums and nums[0] == 1) or len(labels) >= 2 or (yrs >= 2 and len(rows) >= 3):
             return m.start(), m.end()
 
     # 借鉴队友的顺序扫描。无标题时要求至少五个连续行首编号，排除正文短引文。
@@ -378,11 +416,16 @@ def bibliography_start(text):
     return len(text), len(text)
 
 
-def _page_blocks(page):
-    """按块返回 (主字号, 含换行文本, bbox)，剔除同坐标重复描边的假粗体 span。"""
+def _page_blocks(page, skip_margin=False):
+    """按块返回 (主字号, 含换行文本, bbox)，剔除假粗体重复 span；双栏按左栏→右栏阅读顺序排序。"""
     result = []
+    pw, ph = page.rect.width, page.rect.height
     for b in page.get_text("dict", flags=0)["blocks"]:
         if b.get("type", 0) != 0:
+            continue
+        bx0, by0, bx1, by1 = b["bbox"]
+        # 可选跳过页眉/页脚窄边距块（如“心理科学进展第 22 卷”），防止混入跨页参考文献。
+        if skip_margin and (by1 < ph * 0.065 or by0 > ph * 0.945):
             continue
         lines, recent = [], []
         for line in b.get("lines", []):
@@ -412,6 +455,18 @@ def _page_blocks(page):
         if lines:
             size = Counter(sz for _, sz in lines).most_common(1)[0][0]
             result.append((size, "\n".join(t for t, _ in lines), b["bbox"]))
+    # 参考 PyMuPDF-Utilities multi_column 思路：当页面呈现明显双栏结构时按左栏→右栏排序。
+    if len(result) >= 4 and pw > 0:
+        mid = pw * 0.5
+        left = [x for x in result if x[2][2] <= mid + 14]
+        right = [x for x in result if x[2][0] >= mid - 14 and x not in left]
+        if len(left) >= 2 and len(right) >= 2:
+            full_w = [x for x in result if x not in left and x not in right]
+            top_full = sorted([x for x in full_w if x[2][1] < min(x[2][1] for x in left + right)], key=lambda x: x[2][1])
+            bot_full = sorted([x for x in full_w if x not in top_full], key=lambda x: x[2][1])
+            left.sort(key=lambda x: x[2][1])
+            right.sort(key=lambda x: x[2][1])
+            return top_full + left + right + bot_full
     return result
 
 
@@ -438,8 +493,8 @@ def _extract_abstract(pages, small_abs):
     for page in pages[:4]:
         cn = re.search(
             r"(?:【\s*摘\s*要\s*】|\[\s*摘\s*要\s*\]|摘\s*要)\s*[:：—-]?\s*(.+?)"
-            r"(?=\s*(?:【\s*关\s*键\s*词\s*】|\[\s*关\s*键\s*词\s*\]|关\s*键\s*词\s*[:：]|"
-            r"中图分类号|文献标[志识]码|【\s*引用格式|Abstract\s*[:：.])|$)",
+            r"(?=\s*(?:【\s*关\s*键\s*词\s*】|\[\s*关\s*键\s*词\s*\]|关\s*键\s*词(?:\s*[:：]|\s+|(?=[\u4e00-\u9fff]))|"
+            r"(?:中图)?分类号|文献标[志识]码|收稿日期|【\s*引用格式|Abstract\s*[:：.])|$)",
             page,
             re.S,
         )
@@ -472,6 +527,134 @@ def _extract_abstract(pages, small_abs):
     return small_abs
 
 
+def _split_unnumbered_bib(bib: str) -> list[str]:
+    """拆分无编号参考文献（兼容中英文 APA (年份) 格式与常规作者-年份格式）。"""
+    # 清理跨页页眉、卷期号与孤立页码行（包括被拼入行内的中文期刊卷期页眉）。
+    cleaned_lines = []
+    for raw_line in bib.splitlines():
+        line = re.sub(r"\s*[\u4e00-\u9fff]{2,12}\s*第\s*\d+\s*卷\s*", " ", raw_line).strip()
+        if not line:
+            continue
+        if re.fullmatch(r"\d{1,4}", line):
+            continue
+        if re.fullmatch(r"[\u4e00-\u9fff]{2,14}\s*第?\s*\d+\s*卷", line):
+            continue
+        if re.fullmatch(r"第\s*\d+\s*期[^\n]{0,40}", line):
+            continue
+        cleaned_lines.append(line)
+    cleaned = "\n".join(cleaned_lines)
+    if not cleaned:
+        return []
+
+    # 检测 APA 风格书目（含多处括号年份，如 (2014). / (1986). / (印刷中).）。
+    apa_hits = re.findall(r"\(\s*(?:(?:19|20)\d{2}[a-z]?|印刷中|in\s+press)\s*\)", cleaned, re.I)
+    if len(apa_hits) >= 3:
+        cn_start = re.compile(r"^[\u4e00-\u9fff]{2,4}(?:[,，、\s]+[\u4e00-\u9fff]{2,4})*\.\s*\((?:(?:19|20)\d{2}[a-z]?|印刷中)\)")
+        en_start = re.compile(r"^[A-Z][A-Za-z'’\-]{1,24},\s*(?:[A-Z]\.|[A-Z][a-z]+)?$")
+        en_inline = re.compile(r"^[A-Z][A-Za-z'’\-]{1,24},\s+[A-Z]\.")
+        has_year_re = re.compile(r"\(\s*(?:(?:19|20)\d{2}[a-z]?|印刷中|in\s+press)\s*\)", re.I)
+        entries = []
+        for idx, line in enumerate(cleaned_lines):
+            # 预看后几行拼接，兼容英文 APA 按单词断行（如 Baron,\nR.\nM.,\n&\nKenny,\nD.\nA.\n(1986).）。
+            lookahead = " ".join(cleaned_lines[idx : idx + 12])
+            is_cn = bool(cn_start.match(line)) or (
+                bool(re.match(r"^[\u4e00-\u9fff]{2,4}[,，、\s]", line))
+                and bool(cn_start.match(join_chinese(" ".join(cleaned_lines[idx : idx + 3]))))
+            )
+            is_en = (bool(en_start.match(line)) or bool(en_inline.match(line))) and bool(
+                re.match(r"^[A-Z][A-Za-z'’\-]{1,24},\s+[A-Z]\..{0,180}?\(\s*(?:19|20)\d{2}[a-z]?\s*\)", lookahead)
+            )
+            if not entries:
+                entries.append(line)
+            elif is_cn or (is_en and has_year_re.search(entries[-1])):
+                entries.append(line)
+            else:
+                sep = "" if re.search(r"[\u4e00-\u9fff]$", entries[-1]) and re.match(r"^[\u4e00-\u9fff]", line) else " "
+                entries[-1] = entries[-1] + sep + line
+        if len(entries) >= 3:
+            return entries
+
+    # 常规无编号书目：常在条目末尾另起一行写年份，续行也可能以作者名开头。
+    rows = re.split(r"\n+(?=[A-Z][\w-]+, [A-Z])", cleaned)
+    entries = []
+    for row in rows:
+        if entries and not re.search(r"(?:19|20)\d{2}[a-z]?\)?\.", entries[-1]):
+            entries[-1] += "\n" + row
+        else:
+            entries.append(row)
+    if len(entries) == 1:
+        entries = re.split(r"\n(?=[A-Z][\w-]+,? [^\n]{0,100}(?:19|20)\d\d)", cleaned)
+    return [r for r in entries if r.strip()]
+
+
+def extract_pdf_outline(source) -> list[dict]:
+    """提取 PDF 目录：优先读取内嵌书签，无书签时从正文自动识别章节标题与页码。"""
+    kwargs = {"stream": source, "filetype": "pdf"} if isinstance(source, (bytes, bytearray)) else {"filename": str(source)}
+    with pymupdf.open(**kwargs) as doc:
+        toc = doc.get_toc()
+        if toc:
+            return [
+                dict(level=max(1, int(lv)), title=" ".join(str(t).split()), page=max(1, int(p)))
+                for lv, t, p in toc
+                if str(t).strip() and p >= 1
+            ]
+        # 无内嵌书签：统计全文正文字号并识别编号章节与常见结构标题。
+        size_weights = Counter()
+        page_lines = []
+        for pno, page in enumerate(doc, 1):
+            blocks = _page_blocks(page)
+            lines = []
+            for sz, text, _ in blocks:
+                for ln in text.splitlines():
+                    s = " ".join(ln.split()).strip()
+                    if not s:
+                        continue
+                    size_weights[sz] += len(s)
+                    lines.append((sz, s))
+            page_lines.append((pno, lines))
+        body_size = size_weights.most_common(1)[0][0] if size_weights else 10.0
+
+        items = []
+        seen = set()
+        num_l1 = re.compile(r"^(?:[1-9]|1[0-5])(?:\.|、|\s+)\s*[\u4e00-\u9fffA-Za-z]")
+        num_l2 = re.compile(r"^(?:[1-9]|1[0-5])\.[1-9](?:\.[1-9])?\s+[\u4e00-\u9fffA-Za-z]")
+        cn_l1 = re.compile(r"^[一二三四五六七八九十]+[、.．]\s*[\u4e00-\u9fff]")
+        cn_l2 = re.compile(r"^（[一二三四五六七八九十]+）\s*[\u4e00-\u9fff]")
+        std_sec = re.compile(
+            r"^(?:abstract|introduction|background|related work|method(?:ology|s)?|experiments?|results?|discussion|conclusions?|acknowledg(?:e)?ments?|references|appendix|"
+            r"摘\s*要|引\s*言|前\s*言|结\s*论|讨\s*论|参考文献|附\s*录)$",
+            re.I,
+        )
+        for pno, lines in page_lines:
+            for sz, s in lines:
+                if len(s) < 2 or len(s) > 60:
+                    continue
+                if s.endswith(("。", "，", ",", ";", "；")):
+                    continue
+                if re.search(r"(?:19|20)\d{2}\s*,|\bVol\.|\bNo\.|DOI\s*:", s, re.I):
+                    continue
+                level_val = None
+                if std_sec.match(s):
+                    level_val = 1
+                elif num_l2.match(s):
+                    level_val = 2
+                elif num_l1.match(s) and (sz >= body_size or len(s) <= 32):
+                    if not re.search(r"(?:大学|学院|研究所|中心|医院|年|月|日|%|个|种|项|条)", s[:16]):
+                        level_val = 1
+                elif cn_l1.match(s):
+                    level_val = 1
+                elif cn_l2.match(s):
+                    level_val = 2
+                if level_val is None:
+                    continue
+                clean_t = join_chinese(s) if re.search(r"[\u4e00-\u9fff]", s) else s
+                key_t = (pno, clean_t)
+                if key_t not in seen:
+                    seen.add(key_t)
+                    items.append(dict(level=level_val, title=clean_t, page=pno))
+        return items[:80]
+
+
 def _is_garbled(pages):
     sample = "".join(pages[:2])
     non_space = [c for c in sample if not c.isspace()]
@@ -481,6 +664,114 @@ def _is_garbled(pages):
     # 自定义字体错码常把汉字映射成 ! " # $ % & ' 区间符号，正常论文该区间占比不足 0.01。
     odd = sum(1 for c in non_space if c in "!\"#$%&'")
     return cjk == 0 and odd / len(non_space) > 0.05
+
+
+_BAD_TITLE_RE = re.compile(
+    r"(?i)(?:^(?:microsoft\s+(?:word|powerpoint|excel)|wps\s*office|untitled|slide\s*\d+|未知|无标题)"
+    r"|\.(?:docx?|pdf|tex|dvi|wps|pptx?|rtf|md|txt)$)"
+)
+_BAD_AUTHOR_RE = re.compile(
+    r"(?i)^(?:administrator|admin|user|owner|author|guest|unknown|pc|mac|apple|lenovo|asus|dell|hp|acer|microsoft.*|windows.*|wps.*)$"
+)
+_NON_NAME_WORD_RE = re.compile(
+    r"(?:摘要|关键词|分类号|收稿|基金|编辑|特邀|作者|通讯|大学|学院|中心|研究|学校|医院|实验|科学|进展|心理|学报|期刊|杂志|编者按)"
+)
+
+
+def bad_meta_title(title):
+    t = (title or "").strip()
+    return not t or bool(_BAD_TITLE_RE.search(t))
+
+
+def bad_meta_author(author):
+    a = (author or "").strip()
+    return not a or bool(_BAD_AUTHOR_RE.match(a))
+
+
+def _extract_page_title_and_authors(p0_blocks, pages):
+    """从首页正文版式提取真实大字号标题和作者，避免被 Word 打印元数据覆盖。"""
+    if not p0_blocks:
+        return "", []
+    # 按字符数加权估计首页正文字号。
+    size_weights = Counter()
+    for sz, t, _ in p0_blocks:
+        flat = "".join(t.split())
+        if len(flat) >= 20:
+            size_weights[sz] += len(flat)
+    body_size = size_weights.most_common(1)[0][0] if size_weights else 10.0
+
+    # 只在摘要/关键词出现之前查找标题块。
+    header_blocks = []
+    for item in p0_blocks:
+        _, t, _ = item
+        compact = "".join(t.split())
+        if re.match(r"(?i)^(?:摘\s*要|【摘\s*要】|abstract\b|关键词|keywords?\b)", compact):
+            break
+        header_blocks.append(item)
+    if not header_blocks:
+        header_blocks = p0_blocks[:8]
+
+    # 找明显大于正文的主标题块。
+    min_title_sz = max(body_size + 2.0, 13.0)
+    candidates = [
+        (idx, sz, t) for idx, (sz, t, _) in enumerate(header_blocks)
+        if sz >= min_title_sz and len(re.sub(r"[\s*∗†‡]+", "", t)) >= 2
+    ]
+    page_title, title_end_idx = "", -1
+    if candidates:
+        max_sz = max(sz for _, sz, _ in candidates)
+        first_idx = next(idx for idx, sz, _ in candidates if sz >= max_sz * 0.94)
+        parts = []
+        last_idx = first_idx
+        for idx in range(first_idx, len(header_blocks)):
+            sz, t, _ = header_blocks[idx]
+            if sz >= max_sz * 0.94:
+                cleaned = re.sub(r"[\s*∗†‡]+$", "", t).strip()
+                cleaned = re.sub(r"^[\s*∗†‡]+", "", cleaned).strip()
+                if cleaned:
+                    parts.append(cleaned)
+                    last_idx = idx
+            elif idx > first_idx:
+                break
+        if parts:
+            raw_title = " ".join(parts)
+            page_title = join_chinese(raw_title) if re.search(r"[\u4e00-\u9fff]", raw_title) else " ".join(raw_title.split())
+            page_title = page_title.strip(" *∗†‡")
+            title_end_idx = last_idx
+
+    # 从标题下方提取作者。
+    page_authors = []
+    start_idx = title_end_idx + 1 if title_end_idx >= 0 else 0
+    for _, t, _ in header_blocks[start_idx:]:
+        compact = "".join(t.split())
+        if not compact:
+            continue
+        if re.match(r"^\s*[（(]?\s*\d*\s*[^)）]*(?:大学|学院|研究所|中心|医院|实验室|学校|局)", compact):
+            if page_authors:
+                break
+            continue
+        if re.search(r"[\u4e00-\u9fff]", t):
+            # 替换上标数字、标点与脚注符号后切分中文姓名。
+            stripped = re.sub(r"[0-9,，;；、*∗†‡#△▲()（）/·\s]+", " ", t)
+            tokens = [w.strip() for w in stripped.split() if w.strip()]
+            names = [
+                w for w in tokens
+                if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", w) and not _NON_NAME_WORD_RE.search(w)
+            ]
+            if names and len(names) == len(tokens):
+                page_authors.extend(names)
+                break
+    if not page_authors:
+        en_authors = re.findall(
+            r"^([^\W\d_][\w.-]+(?: [^\W\d_][\w.-]*){1,3})\s*[∗*†‡]+\s*$", pages[0], re.M
+        )
+        if en_authors:
+            page_authors = [a.strip() for a in en_authors]
+    if not page_authors:
+        corr = re.search(r"通讯作者\s*[:：]\s*([\u4e00-\u9fff]{2,4})", pages[0])
+        if corr and not _NON_NAME_WORD_RE.search(corr[1]):
+            page_authors = [corr[1]]
+    return page_title, list(dict.fromkeys(page_authors))
 
 
 class LocalFallback:
@@ -506,8 +797,9 @@ class LocalFallback:
             if size and len(heading) <= 220 and len(largest) < len(heading) and len(largest) > 1:
                 largest = heading
             pages = []
-            for page in doc:
-                text = "\n".join(t for _, t, _ in _page_blocks(page) if t)
+            for p_idx, page in enumerate(doc):
+                # 第 1 页保留页眉以便提取期刊年份与 DOI，后续页过滤页眉页脚避免混入参考文献。
+                text = "\n".join(t for _, t, _ in _page_blocks(page, skip_margin=(p_idx > 0)) if t)
                 # 书目跨页时，页首整幅插图的标签和图注不属于上一条文献。
                 if pages and re.search(r"“[^”\n]+$", pages[-1].rstrip()) and re.search(r"(?m)^\[\d+\]", pages[-1]):
                     blocks = page.get_text("blocks")
@@ -536,14 +828,27 @@ class LocalFallback:
                 bib = bib[:last] + re.split(
                     r"(?m)^[A-Z][a-z]+ (?:[a-z]+ )*[A-Z][a-z]+ ", bib[last:]
                 )[0]
-        # 中文编号后可以直接接作者，裸数字编号要求空白，避免将年份当作编号。
-        pieces = re.split(r"(?m)^[ \t]*(?:\[(\d+)\]\s*|([1-9]\d{0,2})\.\s+)", bib)
-        refs = [
-            reference(pieces[i + 2], int(pieces[i] or pieces[i + 1]))
-            for i in range(1, len(pieces) - 2, 3)
-            if pieces[i + 2].strip()
-        ]
-        if len(refs) < 3:
+        # 先识别 ACL/Natbib 风格作者-年份方括号标签，如 [Socher et al.2013a]、[Bahdanau et al.2015]。
+        acl_labels = re.split(r"(?m)^[ \t]*\[([^\W\d_][^\]\n]{1,36}\d{2,4}[a-z]?)\]\s*", bib)
+        if len(acl_labels) >= 7:
+            refs = [
+                reference(re.sub(r"\.\s+\d+(?:,\s*\d+)*\s*$", ".", acl_labels[i + 1]), None)
+                for i in range(1, len(acl_labels) - 1, 2)
+                if acl_labels[i + 1].strip()
+            ]
+        else:
+            # 中文编号后可以直接接作者，裸数字编号要求空白且从较小编号开始，避免把页码 809. 当编号。
+            pieces = re.split(r"(?m)^[ \t]*(?:\[(\d+)\]\s*|([1-9]\d{0,2})\.\s+)", bib)
+            raw_refs = [
+                (int(pieces[i] or pieces[i + 1]), pieces[i + 2].strip())
+                for i in range(1, len(pieces) - 2, 3)
+                if pieces[i + 2].strip()
+            ]
+            if raw_refs and (len(raw_refs) >= 2 or raw_refs[0][0] <= 5):
+                refs = [reference(txt, num) for num, txt in raw_refs]
+            else:
+                refs = []
+        if len(refs) < 3 and len(acl_labels) < 7:
             # 数学期刊常见的字母年份标签编号，如 [Adi26]、[AKO+26]，按无编号条目处理。
             lp = re.split(r"(?m)^[ \t]*\[([^\W\d_][\w+]{1,9}\d{2}[a-z]?)\]\s*", bib)
             if len(lp) >= 9:
@@ -553,17 +858,7 @@ class LocalFallback:
                     if lp[i + 1].strip()
                 ]
         if not refs and bib.strip():
-            # 无编号书目常在条目末尾另起一行写年份，续行也可能以作者名开头。
-            rows = re.split(r"\n+(?=[A-Z][\w-]+, [A-Z])", bib.strip())
-            entries = []
-            for row in rows:
-                if entries and not re.search(r"(?:19|20)\d{2}[a-z]?\.", entries[-1]):
-                    entries[-1] += "\n" + row
-                else:
-                    entries.append(row)
-            if len(entries) == 1:
-                entries = re.split(r"\n(?=[A-Z][\w-]+,? [^\n]{0,100}(?:19|20)\d\d)", bib)
-            refs = [reference(r, None) for r in entries if r.strip()]
+            refs = [reference(r, None) for r in _split_unnumbered_bib(bib) if r.strip()]
         chunks = []
         section = "正文"
         for i, page in enumerate(pages, 1):
@@ -598,14 +893,14 @@ class LocalFallback:
             r"(?im)^\s*[【\[]?\s*(?:keywords|关\s*键\s*词)\s*[】\]]?\s*[:：—-]?\s*(.+)$",
             text[:8000],
         )
-        authors = [
-            x.strip() for x in re.split("[;,，]", meta.get("author") or "") if x.strip()
+        page_title, page_authors = _extract_page_title_and_authors(p0_blocks, pages)
+        meta_title = (meta.get("title") or "").strip()
+        meta_authors = [
+            x.strip() for x in re.split("[;,，]", meta.get("author") or "")
+            if x.strip() and not bad_meta_author(x)
         ]
-        if not authors:
-            authors = re.findall(
-                r"^([\w.-]+(?: [\w.-]+){1,3})[∗*†‡]+\s*$", pages[0], re.M
-            )
-        title = meta.get("title") or largest or first
+        title = page_title or (meta_title if not bad_meta_title(meta_title) else "") or largest or first
+        authors = page_authors or meta_authors
         # 知网网络首发页的最大字号通常是刊名，论文题名和作者在下方字段中。
         if "网络首发" in pages[0]:
             cover = re.search(
@@ -616,6 +911,34 @@ class LocalFallback:
                 title = join_chinese(cover[1])
                 authors = [a for a in re.split(r"[,，、;；]\s*", join_chinese(cover[2])) if a]
         keywords = [x.strip() for x in re.split(r"[,;，；、]", kw[1]) if x.strip()][:12] if kw else []
+        ids = identifiers(
+            next(
+                (x for x in pages[0].splitlines() if re.match(r"(?i)^arxiv:", x)),
+                "",
+            )
+        )
+        if not ids.get("doi"):
+            if m_doi := re.search(r"(?i)\bdoi\s*[:：]\s*(" + DOI + r")", pages[0][:2500]):
+                ids.update(identifiers(m_doi[1]))
+        # 从首页提取发表年份与日期（如 "2014, Vol. 22, No. 5"、"2014年5月"、"arXiv:1706.03762"）。
+        year_val, date_val = None, None
+        head_txt = pages[0][:1500]
+        if m_pub := re.search(r"\b((?:19|20)\d{2})\s*[,，]\s*(?:Vol\.|第\s*\d+\s*卷)", head_txt, re.I):
+            year_val = int(m_pub[1])
+            date_val = m_pub[1]
+        elif m_cn_date := re.search(r"((?:19|20)\d{2})\s*年(?:\s*(\d{1,2})\s*月)?", head_txt):
+            year_val = int(m_cn_date[1])
+            date_val = f"{m_cn_date[1]}-{int(m_cn_date[2]):02d}" if m_cn_date[2] else m_cn_date[1]
+        elif m_iso := re.search(r"(?:发表日期|出版日期|Published|Date)\s*[:：]?\s*((?:19|20)\d{2}(?:-\d{2}(?:-\d{2})?)?)", head_txt, re.I):
+            year_val = int(m_iso[1][:4])
+            date_val = m_iso[1]
+        elif m_recv := re.search(r"收稿日期\s*[:：]\s*((?:19|20)\d{2})", pages[0]):
+            year_val = int(m_recv[1])
+            date_val = m_recv[1]
+        elif ids.get("arxiv") and re.match(r"^\d{4}\.", ids["arxiv"]):
+            yy = int(ids["arxiv"][:2])
+            year_val = (2000 + yy) if yy < 90 else (1900 + yy)
+            date_val = f"{year_val}-{ids['arxiv'][2:4]}"
         return dict(
             abstract=abstract,
             title=title,
@@ -625,12 +948,9 @@ class LocalFallback:
             refs=refs,
             bibliography=bib,
             sources=["upload"],
-            **identifiers(
-                next(
-                    (x for x in pages[0].splitlines() if re.match(r"(?i)^arxiv:", x)),
-                    "",
-                )
-            ),
+            **(dict(year=year_val) if year_val else {}),
+            **(dict(date=date_val) if date_val else {}),
+            **ids,
         )
 
 

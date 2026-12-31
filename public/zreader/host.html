@@ -3,23 +3,112 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>PaperThread 原文阅读</title>
+  <title>PaperThread · 原文阅读</title>
   <link href="reader.css" rel="stylesheet" />
   <style>
-    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #ffffff; }
+    :root {
+      --pt-surface:#f7f8fc;
+      --pt-accent:#3c5add;
+    }
+    :root[data-color-scheme=dark] {
+      --pt-surface:#151822;
+      --pt-accent:#acbeff;
+      --accent-blue:#acbeff;
+      --accent-blue10:#acbeff1a;
+      --accent-blue30:#acbeff4d;
+      --accent-blue50:#acbeff80;
+      --material-toolbar:#1c202e;
+      --material-sidebar:#151822;
+    }
+    :root[data-color-scheme=light] {
+      --accent-blue: #3c5add;
+      --accent-blue10: #3c5add1a;
+      --accent-blue30: #3c5add4d;
+      --accent-blue50: #3c5add80;
+      --material-toolbar: #f6f7fb;
+      --material-sidebar: #f8f9fd;
+    }
+    .toolbar { padding-inline: 10px; }
+    .toolbar .start { min-width: 72px; }
+    .toolbar .end { min-width: 72px; }
+    .pt-zoom-sep {
+      width: 1px;
+      height: 16px;
+      background: rgba(128, 128, 128, .28);
+      margin: 0 6px;
+      flex: none;
+    }
+    /* 放大左侧目录字体并改善行距可读性 */
+    .outline-view { padding: 8px 10px !important; }
+    .outline-view ul li .item .title {
+      font-size: 13.5px !important;
+      line-height: 1.5 !important;
+      padding: 4px 6px !important;
+    }
+    .outline-view ul li .item .toggle {
+      width: 14px !important;
+      height: 1.4rem !important;
+    }
+    .pt-auto-outline {
+      list-style: none;
+      margin: 0;
+      padding: 4px 2px;
+    }
+    .pt-auto-outline li {
+      list-style: none;
+      margin: 2px 0;
+    }
+    .pt-auto-outline button {
+      width: 100%;
+      text-align: left;
+      border: 0;
+      background: transparent;
+      color: var(--fill-primary, #2b3142);
+      font: 13.5px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      padding: 5px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pt-auto-outline button:hover {
+      background: var(--accent-blue10);
+      color: var(--accent-blue);
+    }
+    .pt-auto-outline .pt-ol-lv2 {
+      padding-left: 20px;
+      font-size: 13px;
+      opacity: .9;
+    }
+    .pt-auto-outline .pt-ol-pg {
+      font-size: 11.5px;
+      opacity: .6;
+      flex: none;
+      font-variant-numeric: tabular-nums;
+    }
+    /* 小窗口保留全部批注工具，可左右滚动。 */
+    @media(max-width:760px) {
+      .toolbar { overflow-x:auto; scrollbar-width:thin; gap:16px }
+      .toolbar .start, .toolbar .center, .toolbar .end { flex:none }
+      .toolbar #numPages { min-width:44px }
+    }
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--pt-surface); }
     #pt-loading {
-      position: fixed; inset: 0; z-index: 9999; background: #fff;
+      position: fixed; inset: 0; z-index: 9999; background: var(--pt-surface);
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      font: 14px/1.6 system-ui, -apple-system, "Microsoft YaHei", sans-serif; color: #08776f;
+      font: 14px/1.6 system-ui, -apple-system, "Microsoft YaHei", sans-serif; color: var(--pt-accent);
       gap: 10px;
     }
     #pt-loading.error { color: #b42318; padding: 24px; text-align: center; white-space: pre-wrap; }
     #pt-loading .dot {
       width: 26px; height: 26px; border-radius: 50%;
-      border: 3px solid #d6efea; border-top-color: #08776f;
+      border: 3px solid #dbe3ff; border-top-color: var(--pt-accent);
       animation: pt-spin 0.8s linear infinite;
     }
     @keyframes pt-spin { to { transform: rotate(360deg); } }
+    @media(prefers-reduced-motion:reduce) { #pt-loading .dot {animation:none} }
     #a11yAnnouncement { position: absolute; left: -9999px; top: -9999px; width: 1px; height: 1px; overflow: hidden; }
   </style>
   <script type="text/plain" id="zh">
@@ -56,7 +145,7 @@ reader-search-result-total = 搜索结果总数
 reader-draw = 绘制
 reader-eraser = 橡皮擦
 reader-pick-color = 选择颜色
-reader-add-to-note = 添加到笔记
+reader-add-to-note = 引用到对话
 reader-zoom-in = 放大
 reader-zoom-out = 缩小
 reader-zoom-reset = 重置缩放
@@ -71,8 +160,8 @@ reader-page = 页
 reader-location = 位置
 reader-read-only = 只读
 reader-prompt-transfer-from-pdf-title = 导入批注
-reader-prompt-transfer-from-pdf-text = 从PDF导入批注？
-reader-prompt-password-protected = 请输入PDF密码
+reader-prompt-transfer-from-pdf-text = 从原文导入批注？
+reader-prompt-password-protected = 请输入文档密码
 reader-prompt-delete-pages-title = 删除页面
 reader-prompt-delete-pages-text = 确认删除所选页面？
 reader-prompt-delete-annotations-title = 删除批注
@@ -207,7 +296,7 @@ general-sentence-separator = { " " }
   <script defer src="reader.js"></script>
 </head>
 <body class="sidebar-open">
-  <div id="pt-loading"><div class="dot"></div><div id="pt-loading-text">正在加载原文 PDF…</div></div>
+  <div id="pt-loading"><div class="dot"></div><div id="pt-loading-text">正在加载原文…</div></div>
   <div id="reader-ui"></div>
   <div id="split-view">
     <div id="primary-view" class="primary-view"></div>
@@ -220,8 +309,26 @@ general-sentence-separator = { " " }
     window.addEventListener('DOMContentLoaded', function () {
       const params = new URLSearchParams(location.search)
       const job = params.get('job') || ''
+      const root = document.documentElement
+      root.lang = 'zh-CN'
+      const scheme = () => parent.document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+      root.dataset.colorScheme = scheme()
+      document.title = 'PaperThread · 原文阅读'
       const loadingEl = document.getElementById('pt-loading')
-      const loadingText = document.getElementById('pt-loading-text')
+
+      // 只把应用识别的组合键交给外层处理，保留 PDF 查找、复制及普通输入。
+      function relayShortcut(e) {
+        if (parent === window || !(e.metaKey || e.ctrlKey) || e.isComposing || e.repeat) return
+        const copy = new KeyboardEvent('keydown', {
+          code:e.code, key:e.key, metaKey:e.metaKey, ctrlKey:e.ctrlKey, altKey:e.altKey,
+          shiftKey:e.shiftKey, cancelable:true,
+        })
+        if (!parent.dispatchEvent(copy)) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+        }
+      }
+      window.addEventListener('keydown', relayShortcut, true)
 
       function post(msg) {
         try {
@@ -269,7 +376,7 @@ general-sentence-separator = { " " }
         fetch(apiBase, { headers: { Range: 'bytes=0-0' } }).then(async (r) => {
           if (!r.ok) {
             const d = await r.json().catch(() => ({}))
-            throw new Error(d.detail || '读取 PDF 失败（HTTP ' + r.status + '）')
+            throw new Error(d.detail || '读取原文失败' + '（状态码 ' + r.status + '）')
           }
         }),
         fetch(apiBase + '/annotations').then(async (r) => {
@@ -284,7 +391,6 @@ general-sentence-separator = { " " }
         for (const a of initialAnnotations) if (a && a.id) annotMap.set(a.id, a)
 
         let persistChain = Promise.resolve()
-        let lastSavedCount = annotMap.size
         function persist() {
           const snapshot = []
           for (const item of annotMap.values()) {
@@ -292,7 +398,6 @@ general-sentence-separator = { " " }
             delete copy.onlyTextOrComment
             snapshot.push(copy)
           }
-          lastSavedCount = snapshot.length
           persistChain = persistChain
             .catch(function () {})
             .then(function () {
@@ -301,7 +406,7 @@ general-sentence-separator = { " " }
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(snapshot),
               }).then(function (r) {
-                if (!r.ok) throw new Error('批注保存失败（HTTP ' + r.status + '）')
+                if (!r.ok) throw new Error('批注保存失败（状态码 ' + r.status + '）')
                 return true
               })
             })
@@ -318,22 +423,56 @@ general-sentence-separator = { " " }
           savedPage = Math.max(1, parseInt(localStorage.getItem(posKey) || '1', 10) || 1)
         } catch (_) {}
 
+        savedPage = Number(params.get('page')) || savedPage
         let readerInstance = null
+        async function goPage(page, flash = false) {
+          const frame = document.querySelector('#primary-view iframe')?.contentWindow
+          const app = frame?.PDFViewerApplication
+          if (!app || !Number.isInteger(page) || page < 1) return
+          await app.pdfViewer.firstPagePromise
+          if (page <= app.pagesCount) app.page = page
+          if (flash && frame?.document) {
+            if (!frame.document.getElementById('pt-flash-style')) {
+              const style = frame.document.createElement('style')
+              style.id = 'pt-flash-style'
+              style.textContent = '@keyframes ptPageFlash{0%{box-shadow:0 0 0 4px rgba(245,158,11,.78)}100%{box-shadow:0 0 0 0 rgba(245,158,11,0)}}.page.pt-page-flash{animation:ptPageFlash 1.3s ease-out}@media(prefers-reduced-motion:reduce){.page.pt-page-flash{animation:none;outline:3px solid rgba(245,158,11,.75)}}'
+              frame.document.head.appendChild(style)
+            }
+            const pageEl = frame.document.querySelector('.page[data-page-number="' + page + '"]')
+            if (pageEl) {
+              pageEl.classList.remove('pt-page-flash')
+              void pageEl.offsetWidth
+              pageEl.classList.add('pt-page-flash')
+              setTimeout(() => pageEl.classList.remove('pt-page-flash'), 1400)
+            }
+          }
+        }
+        window.addEventListener('message', event => {
+          if (event.origin !== location.origin || event.source !== window.parent) return
+          if (event.data?.type === 'pt-go-page') goPage(event.data.page, true)
+          if (event.data?.type === 'pt-theme') readerInstance?.setColorScheme(scheme())
+        })
         readerInstance = window.createReader({
           type: 'pdf',
-          title: document.title || '原文 PDF',
+          title: document.title,
           data: { url: apiBase },
           annotations: initialAnnotations,
           readOnly: false,
           authorName: '我',
-          colorScheme: 'light',
-          sidebarOpen: true,
+          colorScheme: scheme(),
+          sidebarOpen: innerWidth >= 460,
           sidebarView: 'outline',
-          sidebarWidth: Math.min(240, Math.round(innerWidth * 0.24)),
+          sidebarWidth: Math.max(176, Math.min(240, Math.round(innerWidth * 0.25))),
           onChangeSidebarWidth: () => {},
           onChangeSidebarView: () => {},
           onToggleSidebar: () => {},
           ftl: [document.getElementById('zh').textContent],
+          onAddToNote(items) {
+            const quotes = items.filter(item => item.text).map(item => ({
+              page:item.position?.pageIndex + 1, text:item.text,
+            }))
+            if (quotes.length) post({type:'pt-quote', quotes})
+          },
           textSelectionAnnotationMode: 'highlight',
           enableReadAloud: false,
           onSaveAnnotations: function (changed) {
@@ -356,7 +495,7 @@ general-sentence-separator = { " " }
           },
           onRequestPassword: function () {
             try {
-              const pwd = window.prompt('该 PDF 受密码保护，请输入密码：')
+              const pwd = window.prompt('该文档受密码保护，请输入密码。')
               if (pwd && readerInstance) {
                 if (typeof readerInstance.enterPassword === 'function') readerInstance.enterPassword(pwd)
                 else if (readerInstance.primaryView && typeof readerInstance.primaryView.enterPassword === 'function') readerInstance.primaryView.enterPassword(pwd)
@@ -373,6 +512,77 @@ general-sentence-separator = { " " }
           },
         })
 
+        // 将缩放控件（缩小 / 自动缩放 / 放大）放到标注工具栏右侧，不占用正文下方空间。
+        function placeZoomBesideAnnotations() {
+          const center = document.querySelector('.toolbar .center')
+          const zOut = document.getElementById('zoomOut')
+          const zAuto = document.getElementById('zoomAuto')
+          const zIn = document.getElementById('zoomIn')
+          if (!center || !zOut || !zIn || center.querySelector('.pt-zoom-sep')) return
+          const sep = document.createElement('span')
+          sep.className = 'pt-zoom-sep'
+          sep.setAttribute('aria-hidden', 'true')
+          center.appendChild(sep)
+          center.appendChild(zOut)
+          if (zAuto) center.appendChild(zAuto)
+          center.appendChild(zIn)
+        }
+
+        // 目录首次加载后递归展开所有折叠节点（最多 5 轮，覆盖多层嵌套书签）
+        let outlineAutoExpanded = false
+        function expandAllOutline(pass = 0) {
+          if (outlineAutoExpanded || pass > 5) return
+          const toggles = document.querySelectorAll('.outline-view .item.expandable:not(.expanded) .toggle')
+          if (!toggles.length) {
+            if (pass > 0) outlineAutoExpanded = true
+            return
+          }
+          toggles.forEach(t => t.click())
+          setTimeout(() => expandAllOutline(pass + 1), 90)
+        }
+        let fallbackOutlineItems = null
+        function renderFallbackOutline() {
+          if (!fallbackOutlineItems || !fallbackOutlineItems.length) return
+          const host = document.querySelector('.outline-view')
+          if (!host || host.querySelector('.pt-auto-outline')) return
+          host.innerHTML = ''
+          const ul = document.createElement('ul')
+          ul.className = 'pt-auto-outline'
+          for (const item of fallbackOutlineItems) {
+            const li = document.createElement('li')
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            if (item.level > 1) btn.className = 'pt-ol-lv2'
+            const titleSpan = document.createElement('span')
+            titleSpan.textContent = item.title
+            const pageSpan = document.createElement('span')
+            pageSpan.className = 'pt-ol-pg'
+            pageSpan.textContent = String(item.page)
+            btn.appendChild(titleSpan)
+            btn.appendChild(pageSpan)
+            btn.addEventListener('click', () => goPage(item.page, true))
+            li.appendChild(btn)
+            ul.appendChild(li)
+          }
+          host.appendChild(ul)
+        }
+        const outlineObserver = new MutationObserver(() => {
+          placeZoomBesideAnnotations()
+          if (!outlineAutoExpanded && document.querySelector('.outline-view .item.expandable:not(.expanded)')) {
+            expandAllOutline()
+          }
+          if (fallbackOutlineItems && fallbackOutlineItems.length) {
+            renderFallbackOutline()
+          }
+        })
+        outlineObserver.observe(document.getElementById('reader-ui'), { childList: true, subtree: true })
+        setTimeout(placeZoomBesideAnnotations, 120)
+
+        // 窗口极窄时才自动折叠侧栏，常规桌面窗口保持目录展开。
+        matchMedia('(max-width:460px)').addEventListener('change', event => {
+          if (event.matches) readerInstance.toggleSidebar(false)
+        })
+        readerInstance.enableAddToNote(true)
         window.__ptReader = readerInstance
         // 等待内层 pdf.js 文档句柄就绪后撤掉加载遮罩并恢复上次页码
         let waited = 0
@@ -388,18 +598,47 @@ general-sentence-separator = { " " }
             loadingEl.style.display = 'none'
             if (docReady) {
               // 没有内嵌书签的 PDF 从页面预览开始，避免空白侧栏。
-              const app = document.querySelector('#primary-view iframe').contentWindow.PDFViewerApplication
-              app.pdfDocument.getOutline().then(items => {
-                if (!items?.length) readerInstance.setSidebarView('thumbnails')
+              const frame = document.querySelector('#primary-view iframe').contentWindow
+              frame.addEventListener('keydown', relayShortcut, true)
+              const app = frame.PDFViewerApplication
+              // 内层文档的无障碍页码由 PDF.js 单独生成，不使用外层的中文词条。
+              frame.document.documentElement.lang = 'zh-CN'
+              app.pdfViewer.pagesPromise.then(() => {
+                for (const page of frame.document.querySelectorAll('[data-l10n-id="pdfjs-page-landmark"]')) {
+                  page.removeAttribute('data-l10n-id')
+                  page.setAttribute('aria-label', '第 ' + page.dataset.pageNumber + ' 页')
+                }
               })
+              app.pdfDocument.getOutline().then(async items => {
+                if (innerWidth >= 460) readerInstance.toggleSidebar(true)
+                if (items?.length) {
+                  readerInstance.setSidebarView('outline')
+                  setTimeout(() => expandAllOutline(0), 150)
+                  return
+                }
+                // 无内嵌书签时请求后端从正文提取章节目录，优先展示展开目录。
+                try {
+                  const res = await fetch(apiBase + '/outline')
+                  const data = res.ok ? await res.json() : { items: [] }
+                  if (data.items && data.items.length) {
+                    fallbackOutlineItems = data.items
+                    readerInstance.setSidebarView('outline')
+                    setTimeout(renderFallbackOutline, 100)
+                    return
+                  }
+                } catch (_) {}
+                readerInstance.setSidebarView('thumbnails')
+              })
+              placeZoomBesideAnnotations()
             }
             if (docReady && savedPage > 1) {
-              try { readerInstance.navigate({ pageNumber: String(savedPage) }) } catch (_) {}
+              goPage(savedPage)
             }
           }
         }, 250)
       }).catch(function (e) {
-        showError('无法打开本地原文：' + (e && e.message ? e.message : String(e)))
+        showError(e?.message && /[一-龥]/.test(e.message)
+          ? e.message : '无法打开原文，请检查 PDF 文件是否完整。')
       })
     })
   </script>

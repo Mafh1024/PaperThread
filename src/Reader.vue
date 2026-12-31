@@ -1,29 +1,39 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { nextTick, computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computePosition, flip, offset, shift } from '@floating-ui/dom'
+import { motion, useReducedMotion } from 'motion-v'
+import { Toaster, toast } from 'vue-sonner'
+import { prefs, graphActive as view, dark, toggleTheme, shortcutKey, shortcutLabel } from './preferences'
+import { notice } from './labels'
+import Settings from './Settings.vue'
+import CommandPalette from './CommandPalette.vue'
+import Discovery from './Discovery.vue'
 import {
-  LibraryBig, History, Globe,
+  LibraryBig, History, Globe, Copy, Settings as SettingsIcon, Moon, Sun, X, UploadCloud,
   Search,
   Plus,
   ArrowLeft,
   SlidersHorizontal,
-  ArrowRight,
   Network,
   Download,
   LoaderCircle,
   ExternalLink,
   BookOpen,
   PanelRight,
+  Sparkles,
 } from '@lucide/vue'
 import ChatPanel from './ChatPanel.vue'
 import Platforms from './Platforms.vue'
 import Results from './Results.vue'
 import ShelfView from './ShelfView.vue'
 import { intents } from './graph'
-import Graph from './App.vue'
+import Mark from './Mark.vue'
+const Graph = defineAsyncComponent(() => import('./App.vue'))
 
-const icons = { '上传 PDF': Plus, 我的文献: LibraryBig, 阅读历史: History, 文献搜索: Search, 知识图谱: Network, 平台聚合: Globe }
+const reduce = useReducedMotion()
+const icons = { '上传论文': Plus, 我的文献: LibraryBig, 阅读历史: History, 文献搜索: Search, 知识图谱: Network, 平台聚合: Globe }
 const savedRail = window.platformTabs?.loadRail?.() || JSON.parse(localStorage.getItem('rail') || '[]')
-const rail = ref([...new Set([...savedRail, ...Object.keys(icons)])].filter(name => icons[name]))
+const rail = ref([...new Set([...savedRail.map(name => name==='上传 PDF'?'上传论文':name), ...Object.keys(icons)])].filter(name => icons[name]))
 let dragging
 function moveButton(name) {
   if (!dragging || dragging === name) return
@@ -33,34 +43,125 @@ function moveButton(name) {
   if (window.platformTabs?.saveRail) window.platformTabs.saveRail([...rail.value])
   else localStorage.setItem('rail', JSON.stringify(rail.value))
 }
-function choose(name) {
-  if (name === '上传 PDF') picker.value.click()
-  else if (name === '知识图谱') openGraph(!paper.value)
-  else navigate(name)
+function fromGraph(id) {
+  back()
+  if (dataset.value && id===dataset.value.center) return
+  const ref = paper.value?.refs.find(x=>x.node===id)
+  if (ref) return explore(ref)
+  if (/^W\d+$/.test(id)) {
+    if (paper.value) return explore({openalex:id})
+    navigate('文献搜索')
+    openResult(id)
+  }
 }
-const uploaded = ref(false), recent = ref([])
+function choose(name) {
+  if (name === '上传论文') return pickPdf()
+  if (name === '知识图谱') {
+    if (!view.value && (!paper.value || ready.value)) openGraph(!paper.value)
+    return
+  }
+  if (view.value) back()
+  navigate(name)
+}
+const settings = ref(), discovery = ref(), palette = ref()
+const dropping = ref(false)
+// 侧栏折叠后悬停图标立即显示名称浮层，避免原生 title 延迟或被裁剪。
+const railTip = ref(null)
+function showRailTip(event, text) {
+  if (!prefs.collapsed && innerWidth > 850) return
+  const rect = event.currentTarget.getBoundingClientRect()
+  railTip.value = { text, top: rect.top + rect.height / 2, left: rect.right + 10 }
+}
+function hideRailTip() {
+  railTip.value = null
+}
+watch(() => prefs.collapsed, hideRailTip)
+function onShortcut(event) {
+  if (event.defaultPrevented) return
+  const openDialog = document.querySelector('dialog[open]')
+  if (openDialog && !palette.value?.isOpen()) return
+  const key = shortcutKey(event)
+  if (!key) return
+  const name = Object.keys(prefs.shortcuts).find(name => prefs.shortcuts[name] === key)
+  if (!name) return
+  event.preventDefault()
+  if (name === '文献搜索') {
+    palette.value?.open()
+    return
+  }
+  if (palette.value?.isOpen()) palette.value.close()
+  if (name === '设置') settings.value.open()
+  else if (name === '收放侧栏') prefs.collapsed = !prefs.collapsed
+  else if (name === '切换明暗') toggleTheme()
+  else choose(name)
+}
+window.addEventListener('keydown', onShortcut)
+onBeforeUnmount(() => window.removeEventListener('keydown', onShortcut))
+
+// 外部文件才接管拖放；分组、导航排序和对话附件各自处理。
+function dragOver(event) {
+  if (event.dataTransfer.types.includes('Files') && !busy.value) {
+    event.preventDefault()
+    dropping.value = true
+  }
+}
+function dropFiles(event) {
+  dropping.value = false
+  if (!event.dataTransfer.files.length) return
+  upload([...event.dataTransfer.files])
+}
+const shelfPanel = ref(), pdfFrame = ref(), chatPanel = ref(), initialPage = ref(0)
+let resultScroll = 0
+function pickPdf() {
+  picker.value.click()
+}
+const uploading = ref(false), cancelled = ref(false)
+let activeUpload
+function cancelUpload() {
+  cancelled.value = true
+  activeUpload?.abort()
+}
 const visited = ref(false)
 const shelf = ref('文献搜索')
 const ready = ref(false)
-function navigate(name) {
+let openingTask = Promise.resolve()
+async function navigate(name) {
   pdfOpen.value = false
   clearReport()
-  uploaded.value = false
   shelf.value = name
   if (name === '平台聚合') visited.value = true
   window.scrollTo(0, 0)
+  if (name === '我的文献' || name === '阅读历史') {
+    await openingTask
+    await nextTick()
+    shelfPanel.value?.load()
+  }
 }
-function openFromShelf(id) {
-  loadJob(id)
+async function openResult(id) {
+  resultScroll = window.scrollY
+  query.value = id
+  await submit()
 }
-const view = ref(false),
-  dataset = shallowRef(),
+function jumpToPage(page) {
+  pdfFrame.value?.contentWindow.postMessage({type:'pt-go-page', page}, location.origin)
+}
+const copied = ref(false)
+async function copyCitation() {
+  const x = paper.value
+  const citation = [x.authors?.join(', '), x.title, x.venue, x.date || x.year,
+    x.doi ? 'https://doi.org/'+x.doi : hasExternalPage.value ? referenceUrl(x) : ''].filter(Boolean).join('. ')
+  try {
+    await navigator.clipboard.writeText(citation)
+    copied.value = true
+    setTimeout(()=>copied.value=false,1800)
+  } catch { error.value = '无法写入剪贴板' }
+}
+const dataset = shallowRef(),
   picker = ref(),
-  settings = ref(),
+  searchOptions = ref(),
   job = ref('')
 const query = ref(''),
   links = ref(''),
-  online = ref(true),
   busy = ref(false),
   error = ref(''),
   message = ref('')
@@ -68,15 +169,18 @@ const results = shallowRef(),
   paper = shallowRef(),
   percent = ref(null)
 const trail = ref([]),
-  saving = ref(false)
-const pdfOpen = ref(false), chatOpen = ref(true), chatWidth = ref(340)
-watch(() => shelf.value === '文献搜索' && !paper.value && !results.value, async show => {
-  if (!show) return
-  try {
-    const response = await fetch('/api/reading')
-    if (response.ok) recent.value = (await response.json()).slice(0, 4)
-  } catch { recent.value = [] }
-}, { immediate:true })
+  saving = ref(false),
+  refsShown = ref(10)
+const pdfOpen = ref(false), chatOpen = ref(true), chatWidth = ref(340), pdfBackBtn = ref()
+let pdfTrigger = null
+const narrowReader = matchMedia('(max-width:620px)')
+const fitChat = e => { if (e.matches) chatOpen.value = false }
+narrowReader.addEventListener('change',fitChat)
+onBeforeUnmount(() => narrowReader.removeEventListener('change',fitChat))
+const activeSection = computed(() => view.value ? '知识图谱' : shelf.value)
+const pageTitle = computed(() => view.value ? '知识图谱' : pdfOpen.value ? '原文阅读' : paper.value ? '论文详情' : results.value ? '检索结果' : shelf.value)
+watchEffect(() => { document.title = 'PaperThread · ' + pageTitle.value })
+
 function resizeChat(e) {
   if (e.currentTarget.hasPointerCapture(e.pointerId))
     chatWidth.value = Math.max(250, Math.min(innerWidth * 0.46, innerWidth - e.clientX))
@@ -85,7 +189,9 @@ const hasPdf = computed(() =>
   !!(paper.value?.has_local_pdf || paper.value?.pdf),
 )
 const pdfFrameUrl = computed(() =>
-  job.value ? '/zreader/host.html?job=' + encodeURIComponent(job.value) : '',
+  job.value ? '/zreader/host.html?' + new URLSearchParams({
+    job:job.value, page:initialPage.value,
+  }) : '',
 )
 const pdfDownloadUrl = computed(() => '/api/pdf/' + job.value + '?download=true')
 const hasExternalPage = computed(() =>
@@ -97,23 +203,43 @@ const hasExternalPage = computed(() =>
     paper.value?.urls?.some((u) => /^https?:/.test(u))
   ),
 )
-function openPdf() {
+function openPdf(page=0) {
+  initialPage.value = page
   if (!hasPdf.value) {
-    error.value = '当前来源未提供可直接阅读的 PDF'
+    error.value = '当前来源未提供可直接阅读的原文'
     return
   }
-  chatOpen.value = true
+  pdfTrigger = document.activeElement
+  chatOpen.value = !narrowReader.matches
   pdfOpen.value = true
+  nextTick(() => pdfBackBtn.value?.focus?.())
 }
+function closePdf() {
+  if (!pdfOpen.value) return
+  pdfOpen.value = false
+  const target = pdfTrigger
+  pdfTrigger = null
+  nextTick(() => target?.focus?.())
+}
+function readerTheme() {
+  pdfFrame.value?.contentWindow.postMessage({type:'pt-theme', dark:dark.value},location.origin)
+}
+watch(dark, readerTheme)
 function onPdfMessage(e) {
-  if (e.origin !== location.origin) return
-  if (e.data?.type === 'pt-reader-close') pdfOpen.value = false
+  if (e.origin !== location.origin || e.source !== pdfFrame.value?.contentWindow) return
+  if (e.data?.type === 'pt-reader-close') closePdf()
   else if (e.data?.type === 'pt-reader-activity') bumpActive()
+  else if (e.data?.type === 'pt-quote') {
+    chatOpen.value = true
+    nextTick(() => chatPanel.value?.quote(e.data.quotes))
+  }
 }
 window.addEventListener('message', onPdfMessage)
 onBeforeUnmount(() => window.removeEventListener('message', onPdfMessage))
 watch(job, () => {
   pdfOpen.value = false
+  refsShown.value = 10
+  closeExplain()
 })
 function uses(x) {
   return Object.keys(intents)
@@ -124,49 +250,137 @@ function uses(x) {
     .filter((x) => x.count)
     .sort((a, b) => b.count - a.count)
 }
-const generating = ref(false)
-async function analyzeContributions() {
-  const id = job.value
-  generating.value = true
-  error.value = ''
+const explainBox = ref(), explainState = ref(null)
+let explainAbort = null
+function closeExplain() {
+  explainAbort?.abort()
+  explainAbort = null
+  explainState.value = null
+}
+function onOutsideExplain(e) {
+  if (!explainState.value) return
+  if (explainBox.value?.contains(e.target)) return
+  if (e.target.closest?.('.explain-chip')) return
+  closeExplain()
+}
+function onExplainEsc(e) {
+  if (e.key === 'Escape' && explainState.value) {
+    e.stopPropagation()
+    closeExplain()
+  }
+}
+window.addEventListener('pointerdown', onOutsideExplain)
+window.addEventListener('keydown', onExplainEsc)
+onBeforeUnmount(() => {
+  explainAbort?.abort()
+  window.removeEventListener('pointerdown', onOutsideExplain)
+  window.removeEventListener('keydown', onExplainEsc)
+})
+async function askEntity(kind, text, event) {
+  const clean = (text || '').trim()
+  if (!clean || !job.value) return
+  const anchor = event.currentTarget
+  if (explainState.value?.kind === kind && explainState.value?.text === clean) {
+    closeExplain()
+    return
+  }
+  explainAbort?.abort()
+  const controller = new AbortController()
+  explainAbort = controller
+  explainState.value = { kind, text: clean, content: '', loading: true, error: '' }
+  await nextTick()
+  if (explainBox.value && anchor) {
+    const { x, y } = await computePosition(anchor, explainBox.value, {
+      strategy: 'fixed', placement: 'bottom-start',
+      middleware: [offset(8), flip({ padding: 12 }), shift({ padding: 12 })],
+    })
+    Object.assign(explainBox.value.style, { left: x + 'px', top: y + 'px' })
+  }
   try {
-    const response = await fetch('/api/contributions/' + id, { method: 'POST' })
-    const data = await response.json()
-    if (!response.ok) throw Error(data.detail)
-    if (job.value === id) paper.value = { ...paper.value, contributions: data }
+    const res = await fetch('/api/explain/' + job.value, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, text: clean }),
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw Error(typeof data.detail === 'string' ? data.detail : 'AI 解释暂时不可用')
+    }
+    const reader = res.body?.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (reader) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const blocks = buffer.split('\n\n')
+      buffer = blocks.pop() || ''
+      for (const block of blocks) {
+        for (const line of block.split('\n')) {
+          if (!line.startsWith('data:')) continue
+          const raw = line.slice(5).trim()
+          if (raw === '[DONE]') continue
+          const payload = JSON.parse(raw)
+          if (payload.error) throw Error(payload.error)
+          if (payload.delta && explainState.value) {
+            explainState.value.content += payload.delta
+          }
+        }
+      }
+    }
+    if (explainState.value && !explainState.value.content) {
+      explainState.value.error = '暂未获取到解释内容'
+    }
   } catch (e) {
-    if (job.value === id) error.value = e.message
+    if (e.name !== 'AbortError' && explainState.value) {
+      explainState.value.error = notice(e.message)
+    }
   } finally {
-    generating.value = false
+    if (explainAbort === controller) {
+      explainAbort = null
+      if (explainState.value) explainState.value.loading = false
+    }
   }
 }
 async function collect() {
+  if (!paper.value || saving.value) return
   const id = job.value
+  const prevSaved = !!paper.value.saved
+  const nextSaved = !prevSaved
   saving.value = true
+  error.value = ''
+  // 乐观更新收藏状态，失败时回滚。
+  paper.value = { ...paper.value, saved: nextSaved }
   try {
-    error.value = ''
-    const response = await fetch('/api/collection/' + id + '?saved=' + !paper.value.saved, {
+    const response = await fetch('/api/collection/' + id + '?saved=' + nextSaved, {
       method: 'PUT',
     })
     if (!response.ok) throw Error()
     const data = await response.json()
     if (job.value === id) paper.value = { ...paper.value, saved: data.saved }
   } catch {
-    error.value = '收藏更新失败，请重试'
+    if (job.value === id && paper.value) paper.value = { ...paper.value, saved: prevSaved }
+    toast.error('收藏更新失败，请重试')
   } finally {
     saving.value = false
   }
 }
-const later = ref([]), loadingLater = ref(false), laterError = ref('')
-async function follow() {
+const later = ref([]), loadingLater = ref(false), laterError = ref(''), laterPage = ref(0), laterMore = ref(false)
+async function follow(append = false) {
   const id = job.value
+  const nextPage = append ? laterPage.value + 1 : 1
   loadingLater.value = true
   laterError.value = ''
   try {
-    const r = await fetch('/api/followups/' + id)
+    const r = await fetch('/api/followups/' + id + '?page=' + nextPage)
     const data = await r.json()
     if (!r.ok) throw Error(data.detail)
-    if (job.value === id) later.value = data.items.slice(0,10)
+    if (job.value === id) {
+      later.value = append ? [...later.value, ...data.items] : data.items
+      laterPage.value = nextPage
+      laterMore.value = !!data.more
+    }
   } catch (e) {
     if (job.value === id) laterError.value = e.message
   } finally {
@@ -194,15 +408,24 @@ async function goBack() {
     })
     return
   }
-  if (shelf.value !== '文献搜索') return navigate(shelf.value)
+  if (paper.value && results.value) {
+    await flushReadingTime()
+    job.value = ''
+    paper.value = null
+    error.value = ''
+    history.replaceState(null,'','?q='+encodeURIComponent(results.value.query)+(mode.value==='topic'?'&topic=true':''))
+    await nextTick()
+    window.scrollTo(0,resultScroll)
+    return
+  }
+  if (shelf.value !== '文献搜索') {
+    await flushReadingTime()
+    navigate(shelf.value)
+    await shelfPanel.value?.load()
+    return
+  }
   clearReport()
 }
-function light() {
-  document.documentElement.dataset.theme = 'light'
-  document.documentElement.lang = 'zh-CN'
-  document.title = 'PaperThread · 论文阅读'
-}
-light()
 function referenceUrl(x) {
   if (x.arxiv && x.doi?.startsWith('10.48550/'))
     return 'https://arxiv.org/abs/' + x.arxiv
@@ -223,7 +446,7 @@ async function search(text) {
   busy.value = true
   message.value = '正在检索相关论文'
   error.value = ''
-  query.value = text
+  query.value = text.trim()
   try {
     if (mode.value === 'title') {
       busy.value = false
@@ -247,7 +470,7 @@ async function search(text) {
     history.replaceState(null, '', params)
     window.scrollTo(0, 0)
   } catch (e) {
-    error.value = e.message
+    error.value = notice(e.message)
   } finally {
     busy.value = false
   }
@@ -255,6 +478,8 @@ async function search(text) {
 function sendFile(body) {
   return new Promise((resolve, reject) => {
     const req = new XMLHttpRequest()
+    activeUpload = req
+    req.onabort = () => reject(Error('已取消上传'))
     req.open('POST', '/api/jobs')
     req.responseType = 'json'
     percent.value = 0
@@ -262,10 +487,11 @@ function sendFile(body) {
       if (e.lengthComputable)
         percent.value = Math.round((100 * e.loaded) / e.total)
     }
-    req.onload = () =>
-      req.status === 202
-        ? resolve(req.response)
-        : reject(Error(req.response?.detail || '上传失败，请检查 PDF'))
+    req.onload = () => {
+      if (req.status === 202) resolve(req.response)
+      else if (req.status === 503) resolve(null)
+      else reject(Error(req.response?.detail || '上传失败，请检查论文文件'))
+    }
     req.onerror = () => reject(Error('服务连接失败，请重试'))
     req.send(body)
   })
@@ -283,7 +509,6 @@ async function api(url, options) {
 }
 function back() {
   view.value = false
-  light()
 }
 function clearReport() {
   pdfOpen.value = false
@@ -295,25 +520,13 @@ function clearReport() {
   results.value = paper.value = null
   query.value = links.value = error.value = ''
 }
-async function refreshContributions(id) {
-  while (job.value === id && paper.value?.ai_pending) {
-    await new Promise(resolve => setTimeout(resolve, 1800))
-    if (job.value !== id) return
-    try {
-      const response = await fetch('/api/paper/' + id)
-      if (!response.ok) throw Error()
-      const { contributions, ai_pending } = await response.json()
-      if (job.value === id && paper.value) paper.value = { ...paper.value, contributions, ai_pending }
-    } catch {
-      if (job.value === id && paper.value) paper.value = { ...paper.value, ai_pending:false }
-      return
-    }
-  }
-}
-async function loadJob(id) {
+async function loadJob(id, resume = false) {
   laterError.value = ''
   later.value = []
+  laterPage.value = 0
+  laterMore.value = false
   loadingLater.value = false
+  refsShown.value = 10
   job.value = id
   history.replaceState(null, '', '?job=' + id)
   busy.value = true
@@ -326,7 +539,7 @@ async function loadJob(id) {
     while (job.value === id) {
       const state = await api('/' + id)
       if (job.value !== id) return
-      message.value = state.message
+      message.value = notice(state.message || '正在打开论文')
       const finished = ['done', 'partial'].includes(state.status)
       if (!paper.value || finished || previous !== state.message) {
         const response = await fetch('/api/paper/' + id)
@@ -338,25 +551,25 @@ async function loadJob(id) {
           busy.value = false
           if (!openedSent) {
             openedSent = true
-            fetch('/api/reading/' + id + '/open', { method: 'POST' }).catch(() => {})
+            if (resume && hasPdf.value) openPdf()
+            openingTask = fetch('/api/reading/' + id + '/open', { method: 'POST' }).catch(() => {})
           }
         } else if (response.status !== 409 || finished) throw Error('题录读取失败')
         previous = state.message
       }
       if (job.value !== id) return
-      if (state.status === 'failed') throw Error(state.message)
+      if (state.status === 'failed') throw Error(message.value)
       if (finished) {
         ready.value = true
         message.value = ''
         if (paper.value.online && (paper.value.openalex || paper.value.doi)) follow()
-        if (paper.value.ai_pending) refreshContributions(id)
         return
       }
       await new Promise((resolve) => setTimeout(resolve, 800))
     }
   } catch (e) {
     if (job.value === id) {
-      error.value = e.message
+      error.value = notice(e.message)
       message.value = ''
     }
   } finally {
@@ -375,7 +588,7 @@ for (const ev of ['mousemove', 'mousedown', 'wheel', 'scroll', 'keydown', 'touch
 }
 function isActivelyReading() {
   return (
-    !view.value &&
+    !view.value && !document.querySelector('dialog[open]') &&
     !!paper.value &&
     !!job.value &&
     document.visibilityState === 'visible' &&
@@ -386,7 +599,7 @@ function isActivelyReading() {
 async function flushReadingTime(useBeacon = false) {
   const id = trackedJob
   const secs = Math.min(120, Math.floor(pendingSec))
-  if (!id || secs < 5) return
+  if (!id || secs < 1) return
   pendingSec -= secs
   const url = '/api/reading/' + id + '/progress'
   const body = JSON.stringify({ seconds: secs })
@@ -402,16 +615,16 @@ async function flushReadingTime(useBeacon = false) {
     })
     if (!res.ok) throw Error('report failed')
   } catch {
-    pendingSec = Math.min(120, pendingSec + secs)
+    if (trackedJob === id) pendingSec = Math.min(120, pendingSec + secs)
   }
 }
+watch(job, id => {
+  flushReadingTime()
+  trackedJob = id
+  pendingSec = 0
+  lastActiveAt = Date.now()
+}, {flush:'sync'})
 const readingTimer = setInterval(() => {
-  if (job.value !== trackedJob) {
-    flushReadingTime()
-    trackedJob = job.value
-    pendingSec = 0
-    lastActiveAt = Date.now()
-  }
   if (isActivelyReading()) pendingSec += 1
   if (pendingSec >= 20) flushReadingTime()
 }, 1000)
@@ -437,49 +650,69 @@ if (/^[a-f0-9]{32}$/.test(savedJob)) {
     submit()
   } else if (params.get('q')) search(params.get('q'))
 }
-function upload(event) {
-  const file = event.target.files[0]
-  event.target.value = ''
-  if (file) {
-    navigate('文献搜索')
-    submit(file)
+async function upload(inputFiles) {
+  if (busy.value) return
+  const files = inputFiles.filter(file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name))
+  if (files.length !== inputFiles.length) toast.error('已跳过无法导入的文件，请选择论文原文')
+  if (!files.length) return
+  busy.value = true
+  uploading.value = true
+  cancelled.value = false
+  let count = 0
+  const failed = []
+  for (const file of files) {
+    if (cancelled.value) break
+    const body = new FormData()
+    body.append('file',file)
+    body.append('online',prefs.online)
+    body.append('links',links.value)
+    message.value = '上传 '+(count+failed.length+1)+' / '+files.length+'　'+file.name
+    try {
+      // 后台队列已满时先等待空位，避免批量导入时静默丢失后面的文件。
+      while (!cancelled.value) {
+        if (await sendFile(body)) { count++; break }
+        message.value = '等待分析队列腾出空位 · '+file.name
+        await new Promise(resolve=>setTimeout(resolve,3000))
+      }
+    } catch (e) { failed.push(file.name+' · '+notice(e.message)) }
   }
+  busy.value = uploading.value = false
+  activeUpload = null
+  if (cancelled.value) failed.push('已停止，已提交的任务将继续分析')
+  percent.value = null
+  if (count) {
+    view.value = false
+    navigate('我的文献')
+    await nextTick()
+    await shelfPanel.value?.load()
+  }
+  if (count) toast.success('已加入我的文献 · '+count+' 篇')
+  if (failed.length) toast.error(failed.join('；'), { duration:9000 })
 }
-async function submit(file) {
-  if (busy.value || (!file && !query.value.trim())) return
+async function submit() {
+  if (busy.value || !query.value.trim()) return
   error.value = ''
   busy.value = true
   message.value = '正在提交'
   const source = job.value
   const body = new FormData()
-  if (file) body.append('file', file)
-  else body.append('query', query.value.trim())
+  body.append('query', query.value.trim())
   body.append('links', links.value)
-  body.append('online', file ? online.value : true)
   try {
-    const next = (
-      file ? await sendFile(body) : await api('', { method: 'POST', body })
-    ).id
-    if (job.value !== source) return
-    if (file) {
-      percent.value = null
-      navigate('我的文献')
-      uploaded.value = true
-      return
-    }
-    job.value = next
-    message.value = '正在读取论文'
-    percent.value = null
-    loadJob(job.value)
+    const next = await api('', { method: 'POST', body })
+    if (job.value === source) await loadJob(next.id)
   } catch (e) {
-    error.value = e.message
+    error.value = notice(e.message)
     busy.value = false
   }
 }
 async function openGraph(sample = false) {
   pdfOpen.value = false
   try {
-    dataset.value = sample ? undefined : await api('/' + job.value + '/graph')
+    const id = job.value
+    const data = sample ? undefined : await api('/' + id + '/graph')
+    if (id !== job.value) return
+    dataset.value = data
     if (!sample) {
       const { papers } = dataset.value
       for (const x of paper.value.refs) {
@@ -492,172 +725,172 @@ async function openGraph(sample = false) {
     view.value = true
     window.scrollTo(0, 0)
   } catch (e) {
-    error.value = e.message
+    error.value = notice(e.message)
   }
 }
 </script>
 
 <template>
-  <Graph v-if="view" :dataset="dataset" @back="back" />
-  <div v-show="!view" class="reader">
-    <div class="rail">
-      <div class="brand">
-        <svg viewBox="0 0 52 52" aria-hidden="true">
-          <path fill="#94ded3" d="M2 13 31 3v34L2 47z" />
-          <path fill="#19a999" d="M10 8 40 3v36L10 44z" />
-          <path fill="#08776f" d="M18 5 49 10v36L18 41z" />
-          <path
-            stroke="white"
-            stroke-width="2.7"
-            stroke-linecap="round"
-            d="m25 16 17 3m-17 5 17 3m-17 5 9 1.6"
-          /></svg
-        ><span>PaperThread</span>
+  <Toaster :theme="dark?'dark':'light'" position="top-center" container-aria-label="消息通知" :toast-options="{closeButtonAriaLabel:'关闭通知'}" close-button/>
+  <Settings ref="settings"/>
+  <CommandPalette
+    ref="palette"
+    :has-paper="!!paper"
+    :has-pdf="hasPdf"
+    :paper-saved="!!paper?.saved"
+    :ready="ready"
+    @navigate="choose"
+    @open-paper="id => { view = false; loadJob(id) }"
+    @search="text => { view = false; navigate('文献搜索'); search(text) }"
+    @upload="pickPdf"
+    @open-graph="openGraph()"
+    @open-pdf="openPdf()"
+    @copy-citation="copyCitation"
+    @toggle-collect="collect"
+    @toggle-theme="toggleTheme"
+    @toggle-rail="prefs.collapsed = !prefs.collapsed"
+    @open-settings="settings.open()"
+  />
+  <div class="reader" :inert="pdfOpen" :class="{collapsed:prefs.collapsed}" @dragover="dragOver" @drop.prevent="dropFiles"
+    @dragleave="!$event.relatedTarget && (dropping=false)">
+    <nav class="rail" aria-label="主导航">
+      <div class="brand"><Mark /><span>PaperThread</span></div>
+      <div class="navigation">
+        <button v-for="name in rail" :key="name" :title="name" :aria-label="name"
+          :class="{ import: name === '上传论文', chosen: activeSection===name }"
+          :aria-current="activeSection===name ? 'page' : undefined"
+          :disabled="(name==='上传论文' && uploading) || (name==='知识图谱' && !!paper && !ready)"
+          draggable="true" @dragstart="dragging = name; hideRailTip()" @dragend="dragging = null"
+          @mouseenter="showRailTip($event, name)" @mouseleave="hideRailTip"
+          @focusin="showRailTip($event, name)" @blur="hideRailTip"
+          @dragover.prevent @drop.prevent="moveButton(name)" @click="hideRailTip(); choose(name)">
+          <motion.i v-if="activeSection===name" aria-hidden="true" :layout-id="reduce?undefined:'current-section'"
+            :transition="{duration:.2,ease:[.2,0,0,1]}"/>
+          <component :is="icons[name]" /><span>{{ name }}</span>
+        </button>
       </div>
-      <button v-for="name in rail" :key="name" :title="name" :aria-label="name"
-        :class="{ import: name === '上传 PDF', chosen: shelf === name && !paper }"
-        :disabled="name === '知识图谱' && !!paper && !ready"
-        draggable="true" @dragstart="dragging = name" @dragend="dragging = null"
-        @dragover.prevent @drop.prevent="moveButton(name)" @click="choose(name)">
-        <component :is="icons[name]" /><span>{{ name }}</span>
+      <div class="bottom">
+        <button title="设置" aria-label="设置" @mouseenter="showRailTip($event, '设置')" @mouseleave="hideRailTip"
+          @focusin="showRailTip($event, '设置')" @blur="hideRailTip"
+          @click="hideRailTip(); settings.open()"><SettingsIcon/><span>设置</span><kbd>{{shortcutLabel(prefs.shortcuts['设置'])}}</kbd></button>
+      </div>
+      <button class="rail-toggle" :title="prefs.collapsed?'展开侧栏':'收起侧栏'"
+        :aria-label="prefs.collapsed?'展开侧栏':'收起侧栏'" @click="prefs.collapsed=!prefs.collapsed">
+        <svg viewBox="0 0 8 12" width="7" height="11" aria-hidden="true">
+          <path :d="prefs.collapsed ? 'M2 1 L7 6 L2 11 Z' : 'M6 1 L1 6 L6 11 Z'" fill="currentColor"/>
+        </svg>
       </button>
-    </div>
-    <input
-      ref="picker"
-      type="file"
-      hidden
-      accept="application/pdf"
-      @change="upload"
-    />
-    <dialog ref="settings">
-      <h2>更多选项</h2>
-      <label
-        >论文或代码链接<input v-model="links" placeholder="多个链接用空格分隔"
-      /></label>
-      <label class="check"
-        ><input
-          type="checkbox"
-          v-model="online"
-        />上传后联网补全书目和开放全文</label
-      >
-      <p>
-        开启后会将上传论文正文、书目和摘要发送给 DeepSeek 分析贡献。
-      </p>
-      <nav>
-        <button class="primary" @click="settings.close()">完成</button>
-      </nav>
+    </nav>
+    <input ref="picker" type="file" hidden multiple accept="application/pdf"
+      @change="upload([...picker.files]);picker.value=''"/>
+    <dialog ref="searchOptions" class="search-options">
+      <div class="dialog-head"><h2>检索设置</h2><button class="icon" aria-label="关闭" @click="searchOptions.close()"><X :size="18"/></button></div>
+      <label>论文或代码链接<input v-model="links" placeholder="多个链接用空格分隔"/></label>
+      <label class="check"><input type="checkbox" v-model="prefs.online"/>上传后联网补全书目和开放全文</label>
+      <p>开启后会将上传论文正文、书目和摘要发送给 DeepSeek 分析贡献。</p>
+      <button class="primary" @click="searchOptions.close()">完成</button>
     </dialog>
-    <Platforms v-if="visited" v-show="shelf === '平台聚合'" />
-    <div v-if="shelf !== '平台聚合'" class="workspace">
+    <div class="drop-zone" v-if="dropping">
+      <UploadCloud :size="42"/>松开以导入论文
+    </div>
+    <div v-if="busy" class="status-pill" role="status" aria-live="polite">
+      <LoaderCircle :size="16" class="spin" />
+      <span class="status-text">{{ percent !== null ? message + ' · ' + percent + '%' : message }}</span>
+      <progress v-if="percent !== null" :value="percent" max="100" />
+      <button v-if="uploading" :disabled="cancelled" @click="cancelUpload">停止</button>
+    </div>
+    <Graph v-if="view" :dataset="dataset" @back="back" @read="fromGraph" />
+    <Platforms v-if="visited" v-show="!view && shelf==='平台聚合'"/>
+    <div v-if="shelf !== '平台聚合'" v-show="!view" class="workspace">
       <header>
-        <button v-if="paper || results || trail.length" aria-label="返回" @click="goBack">
+        <button v-if="paper || results || trail.length" class="icon" aria-label="返回" @click="goBack">
           <ArrowLeft :size="19" />
         </button>
-        <strong>{{ paper ? '论文阅读' : results ? '检索结果' : shelf }}</strong>
+        <strong>{{ pageTitle }}</strong>
         <span class="head-spacer"></span>
-        <button v-if="paper" :disabled="!ready" @click="openGraph()">
+        <button v-if="paper" class="primary" :disabled="!ready" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
-        <button v-if="paper" class="primary" :disabled="!hasPdf" :title="hasPdf ? '打开原文 PDF' : '当前来源未提供可阅读的 PDF'" @click="openPdf"><BookOpen :size="17"/>进入阅读</button>
-        <button v-if="!paper" title="检索设置" aria-label="检索设置" @click="settings.showModal()"><SlidersHorizontal :size="18" /></button>
+        <button v-if="paper" class="primary" :disabled="!hasPdf" @click="openPdf()">
+          <BookOpen :size="17"/>阅读 PDF
+        </button>
+        <template v-if="!paper">
+          <button class="cmd-trigger" title="命令面板" @click="palette.open()">
+            <Search :size="15"/><span>命令</span><kbd>{{shortcutLabel(prefs.shortcuts['文献搜索'])}}</kbd>
+          </button>
+          <button class="icon" :title="dark?'切换到浅色':'切换到深色'" @click="toggleTheme"><component :is="dark?Sun:Moon" :size="18"/></button>
+          <button class="icon" v-if="shelf==='文献搜索'" title="检索设置" aria-label="检索设置" @click="searchOptions.showModal()"><SlidersHorizontal :size="18" /></button>
+        </template>
+        <div v-if="busy" class="top-progress" aria-hidden="true"></div>
       </header>
-      <p v-if="uploaded && !paper" class="stage" role="status">已加入我的文献</p>
-      <div v-if="busy" class="loading" role="status">
-        <LoaderCircle :size="30" />{{
-          percent !== null ? '上传 PDF　' + percent + '%' : message
-        }}<progress v-if="percent !== null" :value="percent" max="100" />
-      </div>
       <Results
-        v-if="results && !paper"
+        v-if="results" v-show="!paper"
         :key="results.query"
         :data="results"
-        @search="search"
+        @search="search" @open="openResult"
       />
-      <div v-else-if="!paper && shelf === '文献搜索'" class="home">
-        <form @submit.prevent="search(query)">
-          <h2>检索学术文献</h2>
-          <p>输入论文标题、标识符或研究问题，查找原文与相关研究。</p>
-          <div class="lookup">
-            <select v-model="mode" aria-label="检索方式">
-              <option value="auto">自动</option>
-              <option value="title">单篇</option>
-              <option value="topic">主题</option>
-            </select>
-            <input
-              v-model="query"
-              aria-label="搜索论文"
-              :placeholder="
-                mode === 'topic'
-                  ? '研究领域、关键词或问题'
-                  : mode === 'title'
-                    ? '论文标题、DOI 或平台 ID'
-                    : '标题、DOI、平台 ID、领域或问题'
-              "
-              maxlength="500"
-              :disabled="busy"
-            />
-            <button aria-label="搜索" :disabled="busy || !query.trim()">
-              <ArrowRight :size="21" />
-            </button>
-          </div>
-          <p>检索来源　OpenAlex、arXiv、Semantic Scholar、Crossref</p>
-          <div class="examples" v-if="recent.length">
-            <h3>继续阅读</h3>
-            <button v-for="x in recent" :key="x.id" type="button" @click="openFromShelf(x.id)">
-              <BookOpen :size="16"/>{{ x.title }}
-            </button>
-          </div>
-          <div class="examples samples">
-            <h3>检索示例</h3>
-            <button
-              type="button"
-              v-for="(text, kind) in {
-                论文标题: 'Attention Is All You Need',
-                'arXiv ID': '1706.03762',
-                DOI: '10.1038/nature14539',
-                研究主题: '深度学习',
-              }"
-              :key="kind"
-              @click="mode = kind === '研究主题' ? 'topic' : 'auto'; query = text; search(text)"
-            >
-              <span>{{ kind }}</span>{{ text }}<ArrowRight :size="16" />
-            </button>
-          </div>
-          <p v-if="error" role="alert">{{ error }}</p>
-        </form>
-      </div>
+      <Discovery v-else-if="!paper && shelf==='文献搜索'" ref="discovery" v-model:mode="mode"
+        v-model:query="query" :busy="busy" :error="error" @search="search" @open-palette="palette.open()"/>
       <ShelfView
-        v-else-if="!paper && (shelf === '我的文献' || shelf === '阅读历史')"
+        v-if="shelf === '我的文献' || shelf === '阅读历史'" v-show="!paper"
+        ref="shelfPanel" @upload="pickPdf"
         :key="shelf"
         :mode="shelf"
-        @open="openFromShelf"
+        @open="loadJob"
       />
-      <article v-else>
+      <article v-if="paper">
         <div class="titleblock">
           <h1>{{ paper.title }}</h1>
-          <div class="authors">
-            {{ paper.authors?.join('　') || '作者未提供' }}
+          <div class="authors-row">
+            <template v-if="paper.authors?.length">
+              <button
+                v-for="(author, idx) in paper.authors"
+                :key="idx"
+                type="button"
+                class="explain-chip author-chip"
+                :aria-expanded="explainState?.kind === 'author' && explainState?.text === author"
+                title="点击让 AI 介绍该作者"
+                @click="askEntity('author', author, $event)"
+              >{{ author }}</button>
+            </template>
+            <span v-else>作者未提供</span>
           </div>
-          <p v-if="paper.institutions.length">{{ paper.institutions.join('　') }}</p>
-          <small>{{ [paper.venue, paper.cited != null ? '被引 '+paper.cited.toLocaleString()+' 次' : '', paper.arxiv ? 'arXiv '+paper.arxiv : ''].filter(Boolean).join(' · ') }}</small>
+          <p v-if="paper.institutions.length" class="institutions-row">
+            <span v-for="(inst, idx) in paper.institutions" :key="idx">{{ inst }}</span>
+          </p>
         </div>
         <dl>
           <dt>摘要</dt>
-          <dd>{{ paper.abstract || '未获取到原文摘要' }}</dd>
+          <dd class="prose-measure">{{ paper.abstract || '未获取到原文摘要' }}</dd>
           <dt>关键词</dt>
-          <dd class="authors">{{ paper.keywords?.join('； ') || '未提供' }}{{ paper.keyword_source === 'title' ? '（从标题提取）' : '' }}</dd>
-          <dt>DOI</dt><dd>{{ paper.doi || '未收录' }}</dd>
-          <dt>发表时间</dt><dd>{{ paper.date || paper.year || '未收录' }}</dd>
+          <dd class="keywords-row">
+            <template v-if="paper.keywords?.length">
+              <button
+                v-for="(kw, idx) in paper.keywords"
+                :key="idx"
+                type="button"
+                class="explain-chip keyword-chip"
+                :aria-expanded="explainState?.kind === 'keyword' && explainState?.text === kw"
+                title="点击让 AI 解释该关键词"
+                @click="askEntity('keyword', kw, $event)"
+              >{{ kw }}</button>
+              <small v-if="paper.keyword_source === 'title'">（从标题提取）</small>
+            </template>
+            <span v-else>未提供</span>
+          </dd>
+          <dt>DOI</dt><dd class="mono-num">{{ paper.doi || '未收录' }}</dd>
+          <dt>发表时间</dt><dd class="mono-num">{{ paper.date || paper.year || '未收录' }}</dd>
         </dl>
         <nav class="actions">
+          <button @click="copyCitation"><Copy :size="16"/>{{copied?'已复制':'复制引用'}}</button>
           <button :disabled="saving" :aria-pressed="paper.saved" @click="collect">
             <LibraryBig :size="16" />{{ paper.saved ? '移出我的文献' : '加入我的文献' }}
           </button>
           <a
             v-if="hasPdf"
             :href="pdfDownloadUrl"
-            download="paper.pdf"
-            ><Download :size="16" />下载 PDF</a
+            download="论文原文.pdf"
+            ><Download :size="16" />下载原文</a
           >
           <a
             v-if="hasExternalPage"
@@ -674,557 +907,356 @@ async function openGraph(sample = false) {
             >跳转原链接</a
           >
         </nav>
-        <h2>论文贡献</h2>
-        <p v-if="paper.ai_pending || generating">DeepSeek Flash 正在分析论文贡献…</p>
-        <p v-else-if="!ready && !error">正在解析论文…</p>
-        <button v-else-if="ready" class="link" @click="analyzeContributions">{{ paper.contributions.length ? '重新分析' : '使用 DeepSeek Flash 分析贡献' }}</button>
-        <div class="note" v-for="(item,i) in paper.contributions" :key="i">
-          <strong>{{ i + 1 }} · {{ item.title }}</strong>
-          <p><small>作者原文　{{ item.quote.page ? '第 '+item.quote.page+' 页' : '摘要' }}</small></p>
-          <p>{{ item.quote.text }}</p>
-          <template v-if="item.related.length">
-            <small>相关参考文献 · AI 关联</small>
-            <div v-for="r in item.related" :key="r">
-              <button class="link" @click="explore(paper.refs[r])">
-                [{{ paper.refs[r].numbers?.[0] || r+1 }}] {{ paper.refs[r].title }} →
-              </button>
-            </div>
-          </template>
-          <p><small>AI 补充 · DeepSeek Flash</small></p>
-          <p>{{ item.explanation }}</p>
-        </div>
         <div class="bibliography">
-          <div v-for="(list,label) in {'参考文献':paper.refs, '施引文献':later}" :key="label">
-            <h2>{{ label }}</h2>
-            <p v-if="label==='施引文献' && loadingLater">正在查询…</p>
-            <button v-else-if="label==='施引文献' && laterError" class="link" @click="follow">查询失败，重新加载</button>
-            <button v-else-if="label==='施引文献' && !paper.online && !list.length && (paper.openalex || paper.doi)" class="link" @click="follow">联网查询施引文献</button>
-            <p v-else-if="!list.length">暂无{{ label }}</p>
-            <button v-for="(x,i) in list.slice(0,10)" :key="x.node || x.openalex || i" class="citation" :title="x.title" @click="explore(x)">
-              <span>[{{ x.numbers?.[0] || i+1 }}]</span><span>{{ x.title }}{{ x.year ? ' · '+x.year : '' }}</span>
+          <div>
+            <h2>参考文献</h2>
+            <p v-if="!paper.refs.length">暂无参考文献</p>
+            <button
+              v-for="(x,i) in paper.refs.slice(0, refsShown)"
+              :key="x.node || x.openalex || i"
+              class="citation"
+              :title="x.title"
+              @click="explore(x)"
+            >
+              <span class="mono-num">[{{ x.numbers?.[0] || i+1 }}]</span><span>{{ x.title }}{{ x.year ? ' · '+x.year : '' }}</span>
             </button>
+            <button
+              v-if="paper.refs.length > refsShown"
+              type="button"
+              class="show-more-divider"
+              :title="'展开更多（剩余 ' + (paper.refs.length - refsShown) + ' 条）'"
+              :aria-label="'展开更多参考文献（剩余 ' + (paper.refs.length - refsShown) + ' 条）'"
+              @click="refsShown += 10"
+            >
+              <span class="dash-line"></span>
+              <svg class="tri-down" viewBox="0 0 12 8" width="11" height="7" aria-hidden="true">
+                <path d="M1 1.2 L6 6.8 L11 1.2 Z" fill="currentColor" />
+              </svg>
+              <span class="dash-line"></span>
+            </button>
+          </div>
+          <div>
+            <h2>施引文献</h2>
+            <div v-if="loadingLater && !later.length" class="bib-skeleton" role="status" aria-label="正在查询施引文献">
+              <span class="skeleton sk-row" v-for="n in 3" :key="n"></span>
+            </div>
+            <button v-else-if="laterError && !later.length" class="link" @click="follow(false)">查询失败，重新加载</button>
+            <button v-else-if="!paper.online && !later.length && (paper.openalex || paper.doi)" class="link" @click="follow(false)">联网查询施引文献</button>
+            <p v-else-if="!later.length">暂无施引文献</p>
+            <button
+              v-for="(x,i) in later"
+              :key="x.node || x.openalex || i"
+              class="citation"
+              :title="x.title"
+              @click="explore(x)"
+            >
+              <span class="mono-num">[{{ i+1 }}]</span><span>{{ x.title }}{{ x.year ? ' · '+x.year : '' }}</span>
+            </button>
+            <button
+              v-if="laterMore"
+              type="button"
+              class="show-more-divider"
+              :disabled="loadingLater"
+              :title="loadingLater ? '正在加载更多…' : '展开更多施引文献'"
+              :aria-label="loadingLater ? '正在加载更多施引文献' : '展开更多施引文献'"
+              @click="follow(true)"
+            >
+              <span class="dash-line"></span>
+              <svg class="tri-down" viewBox="0 0 12 8" width="11" height="7" aria-hidden="true">
+                <path d="M1 1.2 L6 6.8 L11 1.2 Z" fill="currentColor" />
+              </svg>
+              <span class="dash-line"></span>
+            </button>
+            <button v-else-if="laterError && later.length" class="link" @click="follow(true)">加载更多失败，点击重试</button>
           </div>
         </div>
       </article>
-      <p v-if="(paper || results) && error" role="alert">{{ error }}</p>
+      <p v-if="(paper || results || shelf!=='文献搜索') && error" role="alert">{{ error }}</p>
     </div>
   </div>
   <Teleport to="body">
-    <div v-if="pdfOpen && hasPdf && paper" class="pdf-reader-overlay" role="dialog" aria-label="原文 PDF 阅读器">
+    <div v-if="railTip" class="rail-tooltip" :style="{ top: railTip.top + 'px', left: railTip.left + 'px' }">
+      {{ railTip.text }}
+    </div>
+    <div v-if="explainState" ref="explainBox" class="ai-glass-popover" role="dialog" :aria-label="explainState.text + ' AI 解释'">
+      <div class="glass-head">
+        <Sparkles :size="15" />
+        <span class="glass-kind">{{ explainState.kind === 'author' ? '作者介绍' : '概念解释' }}</span>
+        <strong :title="explainState.text">{{ explainState.text }}</strong>
+        <button type="button" class="icon glass-close" aria-label="关闭" @click="closeExplain"><X :size="15"/></button>
+      </div>
+      <div class="glass-body">
+        <p v-if="explainState.error" role="alert">{{ explainState.error }}</p>
+        <p v-else-if="explainState.content">{{ explainState.content }}</p>
+        <div v-else class="glass-skeleton" aria-label="AI 正在思考">
+          <span class="skeleton sk-line"></span>
+          <span class="skeleton sk-line"></span>
+          <span class="skeleton sk-line short"></span>
+        </div>
+      </div>
+    </div>
+    <div v-if="pdfOpen && hasPdf && paper" class="pdf-reader-overlay" role="dialog" aria-label="原文阅读器" @keydown.esc="closePdf">
       <header class="pdf-reader-bar">
-        <button class="pdf-back" title="关闭内置阅读器，返回论文详情" @click="pdfOpen = false">
-          <ArrowLeft :size="16" />返回论文详情
+        <button ref="pdfBackBtn" class="pdf-back" title="关闭内置阅读器，返回论文详情" @click="closePdf">
+          <ArrowLeft :size="16" />返回详情
         </button>
         <strong :title="paper.title">{{ paper.title }}</strong>
-        <button :aria-pressed="chatOpen" title="展开或折叠 AI 对话" @click="chatOpen=!chatOpen"><PanelRight :size="17"/>AI 对话</button>
-        <a :href="pdfDownloadUrl" download="paper.pdf" class="pdf-dl">
-          <Download :size="15" />下载 PDF
-        </a>
+        <div class="pdf-bar-tools">
+          <a :href="pdfDownloadUrl" download="论文原文.pdf" class="pdf-dl" title="下载论文 PDF">
+            <Download :size="15" /><span>下载 PDF</span>
+          </a>
+          <span class="bar-divider" aria-hidden="true"></span>
+          <button
+            class="ai-toggle"
+            :aria-pressed="chatOpen"
+            :title="chatOpen ? '收起 AI 助手' : '展开 AI 助手'"
+            @click="chatOpen=!chatOpen"
+          ><PanelRight :size="16"/><span>AI 助手</span></button>
+          <button class="icon" title="设置" aria-label="设置" @click="settings.open()"><SettingsIcon :size="17"/></button>
+        </div>
       </header>
       <div class="reading-area">
       <iframe
-        :src="pdfFrameUrl"
+        ref="pdfFrame" :src="pdfFrameUrl" @load="readerTheme"
         class="pdf-frame"
-        title="内置 PDF 阅读器"
+        title="内置原文阅读器"
         allow="fullscreen"
       ></iframe>
       <div v-show="chatOpen" class="split" role="separator" aria-label="调整对话栏宽度" aria-orientation="vertical"
         @pointerdown="$event.currentTarget.setPointerCapture($event.pointerId)" @pointermove="resizeChat"></div>
-      <ChatPanel v-show="chatOpen" :style="{width:'min('+chatWidth+'px,46vw)'}" :job="job"/>
+      <ChatPanel ref="chatPanel" @page="jumpToPage" @close="chatOpen=false" v-show="chatOpen" :style="{width:'min('+chatWidth+'px,46vw)'}" :job="job"/>
       </div>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.brand {
-  margin-right: auto;
+.reader { display:grid; grid-template-columns:var(--rail-width,214px) minmax(0,1fr); min-height:100dvh }
+.rail {
+  background:var(--rail); position:sticky; top:0; height:100dvh; border-right:1px solid var(--line);
+  display:flex; flex-direction:column; padding:0 14px; min-width:0; z-index:12
 }
-form,
-article,
-[role='alert'] {
-  max-width: 720px;
-  margin: 32px auto 0;
-  padding: 0 24px 24px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
+.rail .brand { height:var(--topbar); flex:none; padding:0 9px }
+.navigation { flex:1; overflow:auto; padding-block:16px; scrollbar-width:thin }
+.rail :is(.navigation,.bottom) button {
+  width:100%; font-size:14px; font-weight:500; gap:12px; padding:12px 14px;
+  color:var(--text); border-radius:var(--radius); margin-bottom:5px; white-space:nowrap
 }
-article {
-  max-width: 1020px;
+.rail :is(.navigation,.bottom) button svg { width:19px; height:19px }
+.rail :is(.navigation,.bottom) button:hover { background:var(--slate-4) }
+.rail-toggle {
+  position:absolute; top:50%; right:0; transform:translate(50%,-50%);
+  width:16px; height:40px; padding:0; justify-content:center;
+  background:var(--base); color:var(--muted);
+  border:1px solid var(--line); border-radius:999px;
+  box-shadow:var(--shadow4); z-index:13
 }
-h1 {
-  font-size: clamp(26px, 4vw, 38px);
-  line-height: 1.25;
-  margin: 14px 0;
+.rail-toggle:hover { background:var(--wash); color:var(--blue); border-color:var(--indigo-7) }
+.rail-tooltip {
+  position:fixed; transform:translateY(-50%); z-index:4000; pointer-events:none;
+  padding:6px 10px; border-radius:7px; font-size:12px; font-weight:550; white-space:nowrap;
+  background:var(--ink); color:var(--base); box-shadow:var(--shadow16)
 }
-p {
+.navigation button { position:relative; isolation:isolate }
+.navigation button i { position:absolute; inset:0; z-index:-1; border-radius:inherit; background:var(--indigo-4) }
+.rail .chosen { color:var(--blue); font-weight:650 }
+.rail .import { color:white; background:var(--solid); font-weight:600; margin-bottom:22px; justify-content:center; box-shadow:0 3px 8px #2546c721 }
+.rail .import:hover { color:white; background:var(--hover) }
+.bottom { padding:12px 0; border-top:1px solid var(--line); flex:none }
+.bottom kbd { margin-left:auto; color:var(--muted) }
+.reader.collapsed { --rail-width:66px }
+.reader.collapsed .rail { padding:0 9px }
+.reader.collapsed .rail :is(span,kbd) { display:none }
+.reader.collapsed .rail :is(.navigation button,.bottom button,.brand) { justify-content:center; padding-inline:0 }
+.workspace { min-width:0 }
+.workspace header { position:sticky; top:0; gap:10px }
+.workspace header strong { font-size:17px; font-weight:630; letter-spacing:-.2px }
+.head-spacer { flex:1 }
+.cmd-trigger {
+  height:34px; padding:0 10px; gap:7px; font-size:13px; color:var(--muted);
+  border:1px solid var(--line); border-radius:9px; background:var(--surface)
+}
+.cmd-trigger:hover { border-color:var(--indigo-7); color:var(--blue); background:var(--wash) }
+.cmd-trigger kbd { font-size:11px; padding:1px 5px; border-radius:4px; border:1px solid var(--line); background:var(--base) }
+.search-options h2 { margin-top:0; font-size:19px }
+.dialog-head,.check,.actions { display:flex; align-items:center; gap:10px }
+.dialog-head { justify-content:space-between; align-items:baseline }
+.search-options input:not([type]) { border:1px solid var(--border); border-radius:8px; padding:0 10px; margin:8px 0 18px }
+.check input { width:16px; height:16px; margin:0; flex:none }
+.search-options p { color:var(--muted); font-size:13px; line-height:1.7 }
+.search-options .primary { margin-left:auto; min-width:78px }
+.top-progress {
+  position:absolute; left:0; right:0; bottom:-1px; height:2px; overflow:hidden; background:var(--wash); pointer-events:none
+}
+.top-progress::after {
+  content:''; position:absolute; inset:0 auto 0 0; width:36%;
+  background:var(--solid); border-radius:999px
+}
+.status-pill {
+  position:fixed; right:20px; bottom:20px; z-index:3100;
+  display:flex; align-items:center; gap:10px; max-width:min(420px,calc(100vw - 32px));
+  padding:10px 14px; border-radius:12px; background:var(--elevated);
+  border:1px solid var(--border); box-shadow:var(--shadow16);
+  color:var(--ink); font-size:13px
+}
+.status-pill .status-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.status-pill progress { width:84px; height:5px; accent-color:var(--solid); flex:none }
+.status-pill button { padding:4px 9px; font-size:12px; border:1px solid var(--border); background:var(--surface); white-space:nowrap }
+.status-pill svg { color:var(--blue) }
+.drop-zone {
+  position:fixed; inset:12px; z-index:20; color:var(--blue); pointer-events:none;
+  background:color-mix(in srgb,var(--base) 87%,transparent);
+  backdrop-filter:blur(6px); text-align:center; padding:24px;
+  display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px;
+  font-size:16px; border:2px dashed var(--indigo-8); border-radius:20px
+}
+@media(prefers-reduced-motion:no-preference) {
+  .status-pill .spin { animation:spin .9s linear infinite }
+  .top-progress::after { animation:pt-indeterminate 1.25s ease-in-out infinite }
+}
+@keyframes pt-indeterminate { from { transform:translateX(-110%) } to { transform:translateX(300%) } }
+@keyframes spin { to {transform:rotate(360deg)} }
+article,[role=alert] { max-width:954px; margin:36px auto 0; padding:0 var(--page-pad) 28px; overflow-wrap:anywhere }
+article { font-size:16px; line-height:1.85 }
+.titleblock { text-align:center; border-bottom:1px solid var(--line); margin-bottom:30px; padding-bottom:20px }
+.titleblock h1 { font:650 clamp(27px,3vw,38px)/1.3 var(--serif); letter-spacing:-.6px; margin:14px 0 18px }
+.authors-row,.institutions-row { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 10px }
+.authors-row,.authors,.link { color:var(--blue) }
+.institutions-row { margin:10px auto 12px; font-size:14px; color:var(--muted) }
+.keywords-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px }
+.explain-chip {
+  padding:3px 10px; border-radius:999px; font-size:14px; line-height:1.45;
+  color:var(--blue); background:color-mix(in srgb,var(--wash) 65%,transparent);
+  border:1px solid transparent; transition:background-color var(--durationFast),border-color var(--durationFast)
+}
+.explain-chip:hover,.explain-chip[aria-expanded=true] {
+  background:var(--wash); border-color:var(--indigo-7); color:var(--blue)
+}
+.keyword-chip { font-size:13.5px }
+.prose-measure { max-width:72ch }
+.mono-num { font-variant-numeric:tabular-nums }
+.sk-line { height:13px; width:100% }
+.sk-line.short { width:62% }
+.bib-skeleton { display:flex; flex-direction:column; gap:12px; padding-top:8px }
+.sk-row { height:38px; width:100%; border-radius:8px }
+.show-more-divider {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 4px;
+  gap: 10px;
   color: var(--muted);
-  margin: 6px 0 18px;
+  border-radius: 8px;
 }
-small,
-a {
+.show-more-divider .dash-line {
+  flex: 1;
+  border-top: 1px dashed var(--border);
+  transition: border-color var(--durationFast);
+}
+.show-more-divider .tri-down {
+  flex: none;
+  transition: transform var(--durationFast);
+}
+.show-more-divider:hover:not(:disabled) {
+  background: transparent;
   color: var(--blue);
 }
-
-.reader {
-  --blue: #087e74;
-  --line: #e3e9ed;
-  --wash: #e9f2f3;
-  --ink: #1b3441;
-  --muted: #5d7380;
-  display: grid;
-  grid-template-columns: 206px minmax(0, 1fr);
+.show-more-divider:hover:not(:disabled) .dash-line {
+  border-top-color: var(--blue);
 }
-.rail {
-  background: #f4f7f9;
-  position: sticky;
-  top: 0;
-  height: 100dvh;
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  padding: 0 14px 18px;
-  gap: 4px;
-  overflow: auto;
+.show-more-divider:hover:not(:disabled) .tri-down {
+  transform: translateY(1.5px);
 }
-.rail .brand {
-  height: 68px;
-  flex: none;
-  padding: 0 7px;
-  gap: 9px;
-  color: #173643;
-  font-size: 20px;
+/* 苹果毛玻璃透明 AI 悬浮解释窗 */
+.ai-glass-popover {
+  position:fixed; z-index:3200; width:min(360px,calc(100vw - 24px));
+  padding:14px 16px; border-radius:18px;
+  background:rgba(255,255,255,.72);
+  -webkit-backdrop-filter:blur(26px) saturate(185%);
+  backdrop-filter:blur(26px) saturate(185%);
+  border:1px solid rgba(255,255,255,.65);
+  box-shadow:0 16px 40px rgba(15,23,42,.16), 0 1px 0 rgba(255,255,255,.7) inset;
+  color:var(--ink)
 }
-.brand svg {
-  width: 30px;
+:global(:root.dark) .ai-glass-popover {
+  background:rgba(28,32,44,.72);
+  border-color:rgba(255,255,255,.14);
+  box-shadow:0 18px 44px rgba(0,0,0,.45), 0 1px 0 rgba(255,255,255,.08) inset
 }
-.rail button {
-  font-size: 14px;
-  font-weight: 500;
-  gap: 12px;
-  padding: 12px 14px;
-  color: #415966;
-  border-radius: 7px;
+.glass-head { display:flex; align-items:center; gap:7px; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid color-mix(in srgb,var(--line) 65%,transparent) }
+.glass-head svg { color:var(--blue) }
+.glass-kind { font-size:11px; font-weight:600; color:var(--blue); background:var(--wash); padding:2px 7px; border-radius:999px; flex:none }
+.glass-head strong { flex:1; min-width:0; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.glass-close { width:26px; height:26px; border-radius:999px }
+.glass-body { font-size:13.5px; line-height:1.72; color:var(--text) }
+.glass-body p { margin:0; white-space:pre-wrap }
+.glass-skeleton { display:flex; flex-direction:column; gap:8px; padding:2px 0 }
+article h2 { margin:26px 0 14px }
+dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:15px 22px }
+dt { color:var(--ink); font-weight:650; font-size:15px }
+dd { margin:0; color:var(--text) }
+.actions { flex-wrap:wrap; padding:17px 0; border-block:1px solid var(--line); margin:30px 0; gap:6px }
+.actions button,.actions a,.link { font-size:14px; border-radius:8px; padding:6px 8px; text-align:left }
+.actions a:hover { background:var(--wash) }
+.contribution-box {
+  padding:16px 20px; background:var(--amber-2); border-radius:0 12px 12px 0;
+  border-left:3px solid var(--amber-8); margin:14px 0; color:var(--text); line-height:1.9
 }
-.rail button :deep(svg) {
-  width: 18px;
-  height: 18px;
+.ref-box {
+  display:inline-flex; align-items:center; justify-content:center;
+  margin-left:6px; padding:1px 6px; min-width:26px; height:24px;
+  font-size:12px; font-weight:600; color:var(--blue);
+  background:var(--base); border:1px solid var(--indigo-7); border-radius:4px;
+  vertical-align:middle
 }
-.rail .import {
-  justify-content: center;
-  color: white;
-  background: #087e74;
-  margin: 12px 2px 5px;
-  gap: 7px;
-}
-.rail .import:hover,
-.primary:hover {
-  background: #076c63;
-  color: white;
-}
-.rail .chosen {
-  color: #047368;
-  background: #dcefeb;
-  font-weight: 650;
-}
-.group {
-  font-size: 12px;
-  font-weight: 550;
-  color: #6c8290;
-  margin: 24px 14px 6px;
-}
-.spacer {
-  flex: 1;
-}
-.workspace {
-  min-width: 0;
-}
-.workspace header {
-  padding: 0 24px;
-  gap: 12px;
-  height: 68px;
-}
-.workspace header strong {
-  font:600 18px system-ui;
-  margin:0;
-}
-.workspace header small {
-  margin-left: auto;
-  font-size: 12px;
-  color: #657987;
-}
-.home form {
-  margin: clamp(28px,7vh,80px) auto;
-  max-width: 850px;
-}
-.home p {
-  font-size: 13px;
-  margin: 18px 0;
-}
-@media (max-width: 850px) {
-  .reader {
-    grid-template-columns: 58px minmax(0, 1fr);
-  }
-  .rail {
-    padding: 0 6px 14px;
-  }
-  .rail span,
-  .group {
-    display: none;
-  }
-  .rail .brand {
-    padding: 0 8px;
-  }
-  .workspace header {
-    padding: 0 14px;
-  }
-  .workspace header strong {
-    font-size: 16px;
-  }
-}
-.lookup {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  background: white;
-  border: 1px solid #cddeda;
-  border-radius: 9px;
-  padding: 9px 10px 9px 22px;
-  box-shadow:
-    0 10px 34px #22594e0d,
-    0 2px 5px #183a3306;
-  color: #688580;
-}
-.lookup:focus-within {
-  border-color: #189586;
-  box-shadow: 0 0 0 4px #12998415;
-}
-.lookup select {
-  font: inherit;
-  color: #086c64;
-  background: white;
-  border: 0;
-  border-right: 1px solid #d6e2df;
-  margin-right: 4px;
-  flex: 0 0 86px;
-  padding: 5px 12px 5px 0;
-}
-.lookup input {
-  flex: 1;
-  min-width: 0;
-  padding-left: 4px;
-  font-size: 16px;
-}
-.lookup input::placeholder {
-  color: #75868b;
-}
-.lookup button {
-  border-radius: 7px;
-  background: #08776f;
-  color: white;
-  padding: 11px;
-}
-.lookup button:hover {
-  background: #065e58;
-}
-.examples {
-  margin-top: 38px;
-}
-.examples button {
-  width: 100%;
-  text-align: left;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
-  padding: 16px 8px;
-}
-.examples span {
-  color: var(--muted);
-  min-width: 84px;
-}
-.examples svg {
-  margin-left: auto;
-  flex: none;
-  color: #08776f;
-}
-form p {
-  margin: 22px auto 0;
-  padding: 0;
-}
-dialog {
-  width: min(92%, 410px);
-  border: 0;
-  border-radius: 20px;
-  padding: 26px;
-  color: var(--ink);
-  background: white;
-}
-dialog::backdrop {
-  background: #16343b33;
-}
-dialog h2 {
-  margin-top: 0;
-  font: 600 20px system-ui;
-}
-dialog input:not([type]) {
-  border: 1px solid #cadbd7;
-  border-radius: 8px;
-  margin: 8px 0 18px;
-  padding: 0 10px;
-}
-dialog nav {
-  justify-content: space-between;
-  margin-bottom: 0;
-}
-@media (max-width: 480px) {
-  .lookup {
-    gap: 8px;
-    padding: 7px 7px 7px 14px;
-  }
-  .lookup input {
-    font-size: 14px;
-  }
-  .lookup button {
-    padding: 8px;
-  }
-}
-.check,
-nav {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.check input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-}
-dialog p {
-  font-size: 12px;
-}
-.primary {
-  background: #087e74;
-  color: white;
-  padding: 11px 20px;
-  border-radius: 9px;
-  justify-content: center;
-  font-weight: 600;
-}
-
-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-nav {
-  margin: 20px 0;
-  flex-wrap: wrap;
-  gap: 24px;
-}
-[role='alert'] {
-  color: var(--gold);
-  margin-top: 0;
-}
-
-.reader {
-  background: white;
-  color: #16343b;
-  min-height: 100dvh;
-  font-family: system-ui, 'PingFang SC', sans-serif;
-}
-.stage { margin: 12px 24px; }
-.stage { color: #08776f; font-size: 14px; }
-.head-spacer { flex: 1; }
-.loading {
-  position: fixed;
-  inset: 0;
-  z-index: 9;
-  background: #ffffffef;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 16px;
-  color: #08776f;
-  font-size: 17px;
-}
-.loading svg {
-  animation: spin 0.9s linear infinite;
-}
-progress {
-  accent-color: #08776f;
-  width: min(320px, 80vw);
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .loading svg {
-    animation: none;
-  }
-}
-article {
-  font-size: 16px;
-  line-height: 1.9;
-}
-.titleblock {
-  text-align: center;
-  margin-bottom: 32px;
-}
-.titleblock small {
-  display: block;
-  color: #566f77;
-}
-.titleblock .authors { font-size:17px; margin: 0 auto 8px; max-width: 780px }
-.titleblock h1 {
-  font-family: Georgia, "Songti SC", SimSun, serif;
-  font-size: clamp(25px, 3vw, 36px);
-  line-height: 1.45;
-  margin: 14px 0 20px;
-}
-.authors,
-article a {
-  color: #08776f;
-}
-dl {
-  display: grid;
-  grid-template-columns: 4em minmax(0, 1fr);
-  gap: 14px;
-}
-dt {
-  font-weight: 650;
-}
-dd {
-  margin: 0;
-  color: #425565;
-}
-.link {
-  cursor: pointer;
-  color: #08776f;
-  font-size: 14px;
-}
-.note {
-  padding: 12px 16px;
-  background: #f4f8f8;
-  border-left: 3px solid #14998a;
-  margin: 10px 0;
-  overflow-wrap: anywhere;
-}
-.note strong { font:600 17px/1.6 system-ui; color:#143c40 }
-.note p {
-  margin: 4px 0;
-  white-space: pre-wrap;
-}
-.actions {
-  flex-wrap: wrap;
-  padding: 20px 0;
-  border-block: 1px solid #dae3e5;
-  margin: 32px 0;
-  gap: 18px;
-}
-.actions a {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.home h2 { font-size:30px; margin:0; letter-spacing:-.6px }
-.samples { display:grid; grid-template-columns:1fr 1fr; column-gap:26px }
-.samples h3 { grid-column:1/-1 }
-.examples:not(.samples) svg { margin:0 7px 0 0 }
+.ref-box:hover { background:var(--wash); border-color:var(--blue) }
 .bibliography { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:32px; margin:24px 0 }
-.citation { width:100%; align-items:baseline; text-align:left; font-size:14px; line-height:1.5; border-top:1px solid var(--line); border-radius:0; padding:12px 4px }
-.citation span:first-child { color:#08776f; min-width:26px }
+.citation { width:100%; align-items:baseline; text-align:left; font-size:14px; line-height:1.55; border-top:1px solid var(--line); border-radius:0; padding:12px 4px }
+.citation span:first-child { color:var(--blue); min-width:26px }
 .citation span:last-child { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.pdf-reader-overlay { position:fixed; inset:0; z-index:3000; background:var(--base); display:flex; flex-direction:column }
+.pdf-reader-bar { height:48px; flex:none; padding-inline:12px; gap:12px }
+.pdf-reader-bar strong { flex:1; min-width:0; font:600 14px var(--font); margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.pdf-bar-tools { display:flex; align-items:center; gap:6px; flex:none }
+.bar-divider { width:1px; height:18px; background:var(--line); margin-inline:2px }
+.pdf-reader-bar button { height:32px; padding:0 10px; font-size:13px; white-space:nowrap }
+.pdf-reader-bar button.icon { width:32px; padding:0 }
+.pdf-back { color:var(--blue); background:var(--wash); font-weight:600 }
+.pdf-dl { height:32px; padding:0 10px; border-radius:var(--borderRadiusXLarge); font-size:13px; color:var(--text); white-space:nowrap }
+.pdf-dl:hover { background:var(--wash); color:var(--blue); text-decoration:none }
+.ai-toggle { color:var(--text); border:1px solid var(--line); background:var(--surface) }
+.ai-toggle[aria-pressed=true] { color:var(--blue); background:var(--wash); border-color:var(--indigo-7); font-weight:600 }
 .reading-area { display:flex; flex:1; min-height:0 }
-.split { flex:none; width:6px; cursor:col-resize; touch-action:none; background:#e8eeee }
-.split:hover,.split:active { background:#119486 }
-@media(max-width:760px) { .bibliography,.samples { grid-template-columns:1fr } }
-.pdf-reader-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 3000;
-  background: #ffffff;
-  display: flex;
-  flex-direction: column;
+.pdf-frame { flex:1; min-width:0; border:0; display:block }
+.split { flex:none; width:5px; cursor:col-resize; touch-action:none; background:var(--line) }
+.split:hover,.split:active { background:var(--indigo-8) }
+@media(max-width:850px){
+  .reader,.reader.collapsed { --rail-width:60px }
+  .reader .rail,.reader.collapsed .rail { padding:0 7px }
+  .rail :is(span,kbd),.rail-toggle { display:none }
+  .rail :is(button,.brand) { padding-inline:0; justify-content:center }
 }
-.pdf-reader-bar {
-  height: 46px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 0 16px;
-  border-bottom: 1px solid #dfe8ea;
-  background: #ffffff;
+@media(max-width:740px){
+  .bibliography { grid-template-columns:1fr; gap:0 }
+  .workspace header { gap:4px }
+  .workspace header strong { font-size:15px }
+  .workspace header:has(.primary) strong,.pdf-reader-bar strong { display:none }
+  .pdf-reader-bar { gap:6px; padding-inline:6px }
+  .pdf-reader-bar button { padding:6px; font-size:12px }
+  .pdf-dl { margin-left:auto }
+  .cmd-trigger :is(span,kbd) { display:none }
+  .cmd-trigger { padding:0 8px }
 }
-.pdf-reader-bar strong {
-  flex: 1;
-  min-width: 0;
-  font:600 13px system-ui;
-  margin:0;
-  color: #2a4653;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@media(max-width:620px) {
+  .reading-area { position:relative }
+  .reading-area :deep(.chat) { position:absolute; inset:0 0 0 auto; min-width:min(340px,100vw); box-shadow:var(--shadow16) }
+  .split { display:none }
+  header .primary,.graph-link { padding:9px; font-size:13px }
+  dl { display:block }
+  dt { margin-top:12px }
 }
-.pdf-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #eaf6f3;
-  color: #08776f;
-  font-weight: 600;
-  font-size: 13px;
-  padding: 6px 12px;
-  border-radius: 6px;
-}
-.pdf-back:hover {
-  background: #d9efe9;
-}
-.pdf-dl {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 13px;
-  color: #08776f;
-  white-space: nowrap;
-}
-.pdf-frame {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  display: block;
-}
-header .primary {
-  background: #08776f;
-  padding: 12px 22px;
-}
-article h2 {
-  font: 650 22px system-ui;
-}
-@media (max-width: 600px) {
-  header .primary {
-    padding: 10px;
-    font-size: 13px;
-  }
-  .samples span { min-width:60px }
-  .workspace header { gap:7px }
-  .workspace header strong { font-size:14px }
-  .workspace header:has(.primary) strong { display:none }
-  .return {
-    display: none;
-  }
-  article {
-    padding: 0 18px;
-  }
-  dl {
-    display: block;
-  }
-  dt {
-    margin-top: 12px;
-  }
-  .lookup input {
-    font-size: 13px;
-  }
+@media(max-width:470px) {
+  .workspace header:has(.primary) { padding-inline:6px; gap:2px }
+  .graph-link { font-size:0; gap:0 }
+  .pdf-dl { font-size:0; gap:0; padding:8px }
 }
 </style>

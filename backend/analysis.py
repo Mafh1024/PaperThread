@@ -28,6 +28,7 @@ from .sources import (
     OpenAlexClient,
     SemanticScholarClient,
     SourceUnavailable,
+    candidate_pdf_urls,
     full,
     reason,
 )
@@ -425,7 +426,6 @@ async def analyze(job, query, data, links, k, online, progress, f):
                     await enrich(root, CrossRefClient(), 5)
                 if not root.get("arxiv") and root.get("title") != query and not data:
                     await enrich(root, ArxivClient(), 5)
-                await attempt("目标 PDF", full(f, root), 6)
                 edges = root.get("edges", [])
                 for i in range(0, len(edges), 50):
                     group = edges[i : i + 50]
@@ -450,6 +450,12 @@ async def analyze(job, query, data, links, k, online, progress, f):
             errors.append(f"目标论文外部信息匹配超过 {root_budget:.0f}s 预算，使用本地已解析题录与摘要")
         finally:
             refs.extend(root.pop("refs", []))
+        # 目标 PDF 独立于 6 秒元数据预算，避免慢源挤占后丢失可读全文地址。
+        if not data:
+            await attempt("目标 PDF", full(f, root), 12)
+        if root.get("chunks") and not root.get("pdf"):
+            if urls := candidate_pdf_urls(root):
+                root["pdf"] = urls[0]
     if not root.get("sources"):
         raise ValueError("未匹配到论文，请上传 PDF 或更换检索词。" + " ".join(errors))
     progress("正在对齐参考文献")

@@ -1,12 +1,12 @@
-export const intents = { 研究背景: '#2366c4', 方法采用: '#087953', 结果对比: '#b54c08' }
+export const intents = { 研究背景: '#2366c4', 方法采用: '#8051d6', 结果对比: '#b54c08' }
 
 export const layers = [
   {
     id: 'keyword',
     name: { 'zh-CN': '关键词', en: 'Keywords' },
-    color: '#50dfc2',
+    color: '#b694ff',
   },
-  { id: 'paper', name: { 'zh-CN': '论文', en: 'Papers' }, color: '#6aaaff' },
+  { id: 'paper', name: { 'zh-CN': '论文', en: 'Papers' }, color: '#669bff' },
   { id: 'author', name: { 'zh-CN': '作者', en: 'Authors' }, color: '#ffb86c' },
 ]
 

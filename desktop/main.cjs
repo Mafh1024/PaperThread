@@ -8,6 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 const { pathToFileURL } = require('node:url')
 const { createRequire } = require('node:module')
 // 保留本地诊断，渲染进程崩溃时用软件图形模式重启一次。
+app.commandLine.appendSwitch('lang', 'zh-CN')
 const software = app.commandLine.hasSwitch('paperthread-software')
 if (software) {
   app.commandLine.appendSwitch('use-angle', 'swiftshader')
@@ -37,13 +38,14 @@ let window, service, vite, timer
 let quitting = false
 let failed = false
 
-function fail(error) {
+function fail(error, message = '应用未能启动，请检查本地服务和依赖。') {
   if (quitting || failed) return
   failed = true
   console.error(error)
   diagnostic(String(error))
   if (source) writeFileSync(sourceConfig, '')
-  dialog.showErrorBox('PaperThread 启动失败', String(error) + (source ? '\n已解除源码关联，下次打开将使用安装版。' : ''))
+  // 技术细节写入本地日志，弹窗只显示用户可以采取的操作。
+  dialog.showErrorBox('PaperThread 启动失败', message + '\n详细信息请查看应用日志。' + (source ? '\n已解除源码关联，下次打开将使用安装版。' : ''))
   app.quit()
 }
 
@@ -64,7 +66,7 @@ async function startBackend(port = 0) {
   child.on('error', fail)
   child.on('exit', () => {
     if (service === child) service = null
-    if (live && !quitting) fail(errors || 'Python 服务已退出，请检查依赖')
+    if (live && !quitting) fail(errors || '服务已退出', '本地服务意外退出，请重新打开应用。')
   })
   const lines = createInterface({ input: child.stdout })
   for await (const line of lines) {
@@ -84,7 +86,7 @@ async function startBackend(port = 0) {
     throw Error(errors || '后端启动超时')
   }
   if (quitting) return
-  throw Error(errors || 'Python 服务未启动完成就退出了')
+  throw Error(errors || '本地服务未启动完成就退出了')
 }
 
 function stopBackend(child) {
@@ -95,17 +97,22 @@ function stopBackend(child) {
 }
 
 function setupSourceMenu() {
-  if (!app.isPackaged) return
-  const template = process.platform === 'darwin' ? [{ role: 'appMenu' }] : []
-  template.push({ label: '工作目录', submenu: [
+  app.setAboutPanelOptions({ applicationName: 'PaperThread' })
+  const template = process.platform === 'darwin' ? [{ label: 'PaperThread', submenu: [
+    { role: 'about', label: '关于 PaperThread' },
+    { type: 'separator' },
+    { role: 'hide', label: '隐藏应用' }, { role: 'hideOthers', label: '隐藏其他应用' },
+    { role: 'unhide', label: '显示全部' }, { role: 'quit', label: '退出' },
+  ] }] : []
+  if (app.isPackaged) template.push({ label: '工作目录', submenu: [
     { label: '关联本地源码…', click: async () => {
-      const { canceled, filePaths } = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+      const { canceled, filePaths } = await dialog.showOpenDialog({ title:'选择源码目录', buttonLabel:'选择', properties:['openDirectory'] })
       if (canceled) return
       const folder = filePaths[0]
       const required = ['desktop/server.py', 'node_modules/vite/package.json',
         win ? '.venv/Scripts/python.exe' : '.venv/bin/python']
       if (!required.every(file => existsSync(join(folder, file)))) {
-        dialog.showErrorBox('源码目录尚未初始化', '请选择已安装开发依赖的 PaperThread 仓库。安装版可直接使用，源码初始化方法见 README。')
+        dialog.showErrorBox('源码目录尚未初始化', '请选择已安装开发依赖的 PaperThread 仓库。源码初始化方法见项目说明。')
         return
       }
       writeFileSync(sourceConfig, folder)
@@ -117,7 +124,19 @@ function setupSourceMenu() {
       app.relaunch()
       app.quit()
     }},
-  ]}, { role: 'editMenu' }, { role: 'viewMenu' })
+  ]})
+  template.push({ label:'编辑', submenu:[
+    { role:'undo', label:'撤销' }, { role:'redo', label:'重做' }, { type:'separator' },
+    { role:'cut', label:'剪切' }, { role:'copy', label:'复制' }, { role:'paste', label:'粘贴' },
+    { role:'pasteAndMatchStyle', label:'粘贴并匹配样式' }, { role:'selectAll', label:'全选' },
+  ]}, { label:'显示', submenu:[
+    { role:'reload', label:'重新加载' }, { role:'forceReload', label:'强制重新加载' },
+    { role:'toggleDevTools', label:'开发者工具' }, { type:'separator' },
+    { role:'resetZoom', label:'实际大小' }, { role:'zoomIn', label:'放大' },
+    { role:'zoomOut', label:'缩小' }, { role:'togglefullscreen', label:'切换全屏' },
+  ]}, { label:'窗口', submenu:[
+    { role:'minimize', label:'最小化' }, { role:'close', label:'关闭窗口' },
+  ]})
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
@@ -169,15 +188,18 @@ async function launch() {
     })
   }
   if (win) await session.defaultSession.setProxy({ mode: 'direct' }).catch(() => {})
+  const icon = dev ? join(root, 'public', 'app-icon.png') : join(process.resourcesPath, 'web', 'app-icon.png')
+  if (dev) app.dock?.setIcon(icon)
   window = new BrowserWindow({
-    width: 1350, height: 900, show: false, backgroundColor: '#101625',
+    icon, width: 1350, height: 900, show: false, backgroundColor: '#ffffff',
     webPreferences: { webviewTag: true, preload: join(__dirname, 'preload.cjs') },
     autoHideMenuBar: !app.isPackaged,
   })
   // 学术网站共享独立登录会话，不能访问应用的预加载脚本和 Node。
   // 安装版每次启动的本地端口可能不同，站点清单按用户保存。
   ipcMain.on('platform-list', (event, list, key) => {
-    const file = join(app.getPath('userData'), key === 'rail' ? 'rail.json' : 'platforms.json')
+    const filename = key === 'rail' ? 'rail.json' : key === 'preferences' ? 'preferences.json' : 'platforms.json'
+    const file = join(app.getPath('userData'), filename)
     if (event.senderFrame !== window.webContents.mainFrame) return
     try {
       if (list === undefined) {
@@ -234,7 +256,7 @@ async function launch() {
         if (!quitting && window && !window.isDestroyed()) window.loadURL(failedUrl || url).catch(() => {})
       }, 500)
     } else {
-      fail(`页面加载失败（${code} ${desc}）`)
+      fail(`页面加载失败（${code} ${desc}）`, `页面加载失败，请重新打开应用（错误码 ${code}）。`)
     }
   })
   window.webContents.on('render-process-gone', (_, details) => {
@@ -246,7 +268,7 @@ async function launch() {
       app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== '--paperthread-software'), '--paperthread-software'] })
       app.quit()
     } else {
-      fail(`页面渲染异常退出（${details.reason}），请查看 desktop.log`)
+      fail(details.reason, '页面显示异常，请关闭其他占用图形资源的程序后重试。')
     }
   })
   window.webContents.setWindowOpenHandler(({ url: link }) => {
