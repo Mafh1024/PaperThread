@@ -1,5 +1,6 @@
 // Generate a local shortcut. No machine-specific paths go into Git.
 import { execFileSync } from 'node:child_process'
+import { copyFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +20,7 @@ if (process.platform === 'win32') {
     $link.TargetPath = $env:PT_EXE
     $link.WorkingDirectory = $env:PT_ROOT
     $link.Arguments = '.'
+    $link.IconLocation = (Join-Path $env:PT_ROOT 'desktop/app-icon.ico') + ',0'
     $link.Save()
   `])
 } else if (process.platform === 'darwin') {
@@ -26,4 +28,10 @@ if (process.platform === 'win32') {
   const quote = s => "'" + s.replaceAll("'", "'\\''") + "'"
   const cmd = 'cd ' + quote(root) + ' && ' + quote(exe) + ' . </dev/null >/tmp/paperthread-' + process.getuid() + '.log 2>&1 &'
   run('osacompile', ['-o', target, '-e', 'do shell script ' + JSON.stringify(cmd)])
+  const contents = join(target, 'Contents')
+  copyFileSync(join(root, 'desktop', 'app-icon.icns'), join(contents, 'Resources', 'PaperThread.icns'))
+  for (const key of ['CFBundleIconFile', 'CFBundleIconName']) {
+    run('plutil', ['-replace', key, '-string', 'PaperThread', join(contents, 'Info.plist')])
+  }
+  run('codesign', ['--force', '--sign', '-', target])
 }

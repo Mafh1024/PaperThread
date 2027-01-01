@@ -17,5 +17,6 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: 用麦克风将你的问题转成文字，供论文阅读时提问。
 win:
+  icon: desktop/app-icon.ico
   target: nsis
 electronDist: node_modules/electron/dist

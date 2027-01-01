@@ -1052,7 +1052,7 @@ async function openGraph(sample = false) {
   display:flex; flex-direction:column; padding:0 14px; min-width:0; z-index:12
 }
 .rail .brand { height:var(--topbar); flex:none; padding:0 9px }
-.rail .brand:hover :deep(svg) { transform:rotate(-8deg) scale(1.06) }
+.rail .brand:hover :deep(.mark) { transform:rotate(-8deg) scale(1.06) }
 .navigation { flex:1; overflow:auto; padding-block:16px; scrollbar-width:thin }
 .rail :is(.navigation,.bottom) button {
   width:100%; font-size:14px; font-weight:500; gap:11px; padding:9px 12px;
