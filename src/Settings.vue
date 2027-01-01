@@ -120,38 +120,66 @@ h2 { font:650 22px system-ui; margin:0 }
 h3 { margin:18px 0 12px }
 .opt-label { font-weight:550 }
 .edit-keys-btn {
-  flex:none; padding:6px 14px; border:1px solid var(--border); border-radius:7px;
+  flex:none; padding:6px 14px; border:1px solid var(--border); border-radius:8px;
   background:var(--base); color:var(--text); font-size:13px
 }
-.edit-keys-btn:hover { background:var(--wash); border-color:var(--blue); color:var(--blue) }
+.edit-keys-btn:hover { background:var(--violet-3); border-color:var(--violet-8); color:var(--violet-11) }
 .themes { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:22px }
-.themes button { display:grid; padding:5px; gap:8px; border:1px solid var(--line); border-radius:12px }
-.themes button>span { font-size:13px; justify-content:center; padding-bottom:5px; gap:6px }
-.themes [data-state=checked] { color:var(--blue); background:var(--wash); border-color:var(--blue) }
-.sample { border-radius:7px; height:74px; padding:14px 12px 10px 35%; position:relative; background:#fff; border:1px solid #161b341a; overflow:hidden }
-.sample div { position:absolute; inset:0 68% 0 0; background:#eff2fa }
-.sample div:after { content:''; position:absolute; inset:20% 15% 65%; border-radius:3px; background:#5574ee }
-.sample span { display:block; margin:6px; background:#e1e5f2; height:6px; border-radius:4px }
-.sample span:first-of-type { width:56%; background:#848da3 }
-.sample.dark { background:#212639 }
-.sample.dark div { background:#141829 }
-.sample.dark span { background:#40475d }
-.system { background:linear-gradient(110deg,#fff 50%,#202539 50%) }
-.system span { background:linear-gradient(110deg,#ced6ee,#646e8c) }
+.themes button {
+  display:grid; padding:6px; gap:8px; border:1.5px solid var(--line); border-radius:14px;
+  transition:border-color var(--dur-2) var(--ease-out),background-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out),transform var(--dur-2) var(--ease-out)
+}
+.themes button:hover { border-color:var(--violet-7); transform:translateY(-2px) }
+.themes button>span { font-size:13px; justify-content:center; padding-bottom:4px; gap:6px }
+.themes [data-state=checked] {
+  color:var(--violet-11); background:var(--violet-3); border-color:var(--violet-9);
+  box-shadow:0 8px 20px -12px color-mix(in srgb,var(--violet-9) 65%,transparent); font-weight:600
+}
+/* 缩略图同步学术极光配色 */
+.sample {
+  border-radius:9px; height:74px; padding:14px 12px 10px 35%; position:relative;
+  background:radial-gradient(65% 65% at 90% 15%,#fce7f3,transparent 70%),radial-gradient(60% 60% at 30% 90%,#e0f2fe,transparent 70%),#fff;
+  border:1px solid #161b341a; overflow:hidden
+}
+.sample div { position:absolute; inset:0 68% 0 0; background:#f3f1ff }
+.sample div:after { content:''; position:absolute; inset:18% 15% 64%; border-radius:4px; background:var(--grad-brand) }
+.sample span { display:block; margin:6px; background:#e2e6f5; height:6px; border-radius:4px }
+.sample span:first-of-type { width:58%; background:linear-gradient(90deg,#6e56cf,#d6409f) }
+.sample.dark {
+  background:radial-gradient(65% 65% at 90% 15%,#3b1f3b,transparent 70%),radial-gradient(60% 60% at 30% 90%,#142f40,transparent 70%),#1a1e2e
+}
+.sample.dark div { background:#131625 }
+.sample.dark span { background:#3a4058 }
+.sample.dark span:first-of-type { background:linear-gradient(90deg,#9e8cfc,#f379b4) }
+.system { background:linear-gradient(112deg,#f7f5ff 50%,#1b1f32 50%) }
+.system span { background:linear-gradient(112deg,#cfd5f0,#58607e) }
 .option { padding:18px 0; border-top:1px solid var(--line) }
 .option label { font-weight:550 }
-.switch { flex:none; width:38px; padding:3px; border-radius:16px; background:var(--slate-8) }
-.switch span { width:16px; height:16px; border-radius:100%; background:white; transition:transform .16s ease }
-.switch[data-state=checked] { background:var(--solid) }
-.switch[data-state=checked] span { transform:translateX(16px) }
+.switch {
+  flex:none; width:42px; height:24px; padding:3px; border-radius:999px; background:var(--slate-7);
+  transition:background-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out)
+}
+.switch span {
+  display:block; width:18px; height:18px; border-radius:999px; background:#fff;
+  box-shadow:0 1px 3px rgba(0,0,0,.22);
+  transition:transform var(--dur-3) var(--ease-spring),width var(--dur-1) var(--ease-out)
+}
+.switch:active span { width:21px }
+.switch[data-state=checked] { background:var(--grad-brand); box-shadow:0 4px 12px -4px color-mix(in srgb,var(--violet-9) 65%,transparent) }
+.switch[data-state=checked] span { transform:translateX(18px) }
+.switch[data-state=checked]:active span { transform:translateX(15px) }
 p { margin:12px 0; line-height:1.65; font-size:13px; color:var(--muted) }
 .option p { margin:6px 0 0; max-width:355px }
 .keyrow { padding:6px 0; flex-wrap:wrap; gap:4px }
-.keyrow button { background:var(--surface); border:1px solid var(--line); padding:5px 10px; min-width:75px; justify-content:center }
-.keyrow button.recording { border-color:var(--blue); color:var(--blue) }
+.keyrow button { background:var(--surface); border:1.5px solid var(--line); padding:5px 10px; min-width:75px; justify-content:center }
+.keyrow button.recording {
+  border-color:transparent;
+  background:linear-gradient(var(--base),var(--base)) padding-box,var(--grad-brand) border-box;
+  color:var(--violet-11); box-shadow:0 0 0 3px color-mix(in srgb,var(--violet-9) 16%,transparent)
+}
 .keyrow small { width:100%; justify-content:flex-end; color:var(--danger) }
 footer { padding-top:16px; border-top:1px solid var(--line); margin-top:10px }
 .primary { margin-left:auto; min-width:80px }
-.reset { color:var(--blue); padding:6px }
+.reset { color:var(--violet-11); padding:6px }
 @media(max-width:540px) { .inner {padding:16px} .themes {gap:5px} .themes button>span {font-size:12px; gap:3px} }
 </style>

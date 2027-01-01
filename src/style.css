@@ -140,6 +140,26 @@ dialog {
   border:1px solid var(--border); border-radius:18px; box-shadow:var(--shadow16); padding:var(--spacingHorizontalXXL)
 }
 dialog::backdrop { background:color-mix(in srgb,var(--violet-12) 28%,#0b0f2459); backdrop-filter:blur(6px) }
+/* 现代 CSS 原生 dialog 双向过渡（打开弹簧入场 + 关闭平滑缩放淡出） */
+@media(prefers-reduced-motion:no-preference) {
+  dialog {
+    opacity:0; transform:translateY(6px) scale(.96);
+    transition:opacity 160ms var(--ease-out),transform 160ms var(--ease-out),overlay 160ms allow-discrete,display 160ms allow-discrete;
+  }
+  dialog[open] {
+    opacity:1; transform:translateY(0) scale(1);
+    transition:opacity var(--dur-2) var(--ease-out),transform var(--dur-3) var(--ease-spring),overlay var(--dur-3) allow-discrete,display var(--dur-3) allow-discrete;
+  }
+  dialog::backdrop {
+    opacity:0;
+    transition:opacity 160ms var(--ease-out),overlay 160ms allow-discrete,display 160ms allow-discrete;
+  }
+  dialog[open]::backdrop { opacity:1; transition-duration:var(--dur-2) }
+  @starting-style {
+    dialog[open] { opacity:0; transform:translateY(6px) scale(.96) }
+    dialog[open]::backdrop { opacity:0 }
+  }
+}
 [role=alert] { color:var(--danger) }
 kbd { font:500 12px/1.45 var(--font); letter-spacing:.3px }
 ::selection { background:var(--violet-5); color:var(--ink) }
@@ -175,10 +195,14 @@ kbd { font:500 12px/1.45 var(--font); letter-spacing:.3px }
   body::before { animation:pt-aurora 48s var(--ease-in-out) infinite alternate }
   .skeleton { animation:pt-shimmer 1.4s ease-in-out infinite }
   .pt-stagger { animation:pt-rise var(--dur-3) var(--ease-out) both; animation-delay:calc(min(var(--i,0),12) * 40ms) }
-  dialog[open] { animation:pt-dialog-in var(--dur-3) var(--ease-spring) }
-  dialog[open]::backdrop { animation:pt-backdrop-in var(--dur-2) var(--ease-out) }
   .size-popover { animation:pt-pop var(--dur-2) var(--ease-out); transform-origin:top }
 }
+/* 图标切换旋转缩放微动效 */
+.pt-icon-swap-enter-active,.pt-icon-swap-leave-active {
+  transition:transform var(--dur-2) var(--ease-spring),opacity var(--dur-1) var(--ease-out)
+}
+.pt-icon-swap-enter-from { opacity:0; transform:rotate(-65deg) scale(.65) }
+.pt-icon-swap-leave-to { opacity:0; transform:rotate(65deg) scale(.65) }
 .size-popover {
   position: fixed;
   z-index: 4200;

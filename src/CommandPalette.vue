@@ -254,9 +254,7 @@ function scrollActive() {
   margin: min(12vh, 96px) auto auto;
   overflow: hidden;
   border-radius: 16px;
-}
-@media(prefers-reduced-motion:no-preference) {
-  .cmd-palette[open] { animation: pt-pop var(--dur-3) var(--ease-spring); transform-origin: top center; }
+  transform-origin: top center;
 }
 .cmd-box {
   display: flex;

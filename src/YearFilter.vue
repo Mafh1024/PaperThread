@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { init, use } from 'echarts/core'
+import { init, use, graphic } from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
@@ -25,18 +25,29 @@ let chart, observer
 function draw() {
   const {start, values} = counts.value
   const css = getComputedStyle(host.value)
-  const color = css.getPropertyValue('--blue')
-  const muted = css.getPropertyValue('--indigo-7')
+  const v9 = css.getPropertyValue('--violet-9').trim() || '#6e56cf'
+  const i8 = css.getPropertyValue('--indigo-8').trim() || '#8da4ef'
+  const p9 = css.getPropertyValue('--pink-9').trim() || '#d6409f'
+  const c9 = css.getPropertyValue('--cyan-9').trim() || '#00a2c7'
+  // 柱体使用垂直极光渐变，选中与悬停切换为高亮粉紫渐变。
+  const normalGrad = new graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: c9 },
+    { offset: 1, color: i8 },
+  ])
+  const activeGrad = new graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: p9 },
+    { offset: 1, color: v9 },
+  ])
   chart.setOption({
-    animationDuration:240, animationDurationUpdate:150,
+    animationDuration:260, animationDurationUpdate:180,
     animation:!matchMedia('(prefers-reduced-motion: reduce)').matches,
-    grid:{ top:3, left:0, right:0, bottom:0 },
+    grid:{ top:4, left:0, right:0, bottom:0 },
     xAxis:{ type:'category', show:false, data:values.map((_,i)=>start+i) },
     yAxis:{ type:'value', show:false },
     series:[{
-      type:'bar', barWidth:'74%', itemStyle:{ borderRadius:[3,3,1,1] },
-      emphasis:{ itemStyle:{ color } },
-      data:values.map((value,i)=>({ value, itemStyle:{ color:year.value===start+i ? color : muted } })),
+      type:'bar', barWidth:'72%', itemStyle:{ borderRadius:[4,4,1,1] },
+      emphasis:{ itemStyle:{ color: activeGrad } },
+      data:values.map((value,i)=>({ value, itemStyle:{ color:year.value===start+i ? activeGrad : normalGrad } })),
     }],
   })
 }

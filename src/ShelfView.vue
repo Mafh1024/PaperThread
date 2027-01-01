@@ -5,9 +5,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { motion, useReducedMotion } from 'motion-v'
 import NumberFlow from '@number-flow/vue'
 import { toast } from 'vue-sonner'
-import { prefs } from './preferences'
+import { init, use, graphic } from 'echarts/core'
+import { BarChart } from 'echarts/charts'
+import { GridComponent } from 'echarts/components'
+import { SVGRenderer } from 'echarts/renderers'
+import { dark, prefs } from './preferences'
 import { ToggleGroupRoot, ToggleGroupItem } from 'reka-ui'
-import { LayoutGrid, List, FileText, Pin, Search, Plus, ChevronDown, ChevronRight, ChevronLeft, ChevronsLeft, ChevronsRight, Inbox, RefreshCw, Rows3, Rows2 } from '@lucide/vue'
+import { LayoutGrid, List, FileText, Pin, Search, Plus, ChevronDown, ChevronRight, ChevronLeft, ChevronsLeft, ChevronsRight, Inbox, RefreshCw, Rows3, Rows2, ChartColumn, ArrowUpDown, ArrowUp, ArrowDown } from '@lucide/vue'
+
+use([BarChart, GridComponent, SVGRenderer])
 
 const props = defineProps({ mode: { type: String, required: true } })
 const emit = defineEmits(['open','upload'])
@@ -71,17 +77,39 @@ function fmtFull(ts) {
 }
 
 const filterQ = ref(''),
+  quickFilter = ref('all'),
+  yearFilter = ref(''),
+  statsOpen = ref(false),
+  scrolled = ref(false),
   selected = ref([]),
   menu = ref(),
   sort = ref(''),
   ascending = ref(false)
 const columns = { read_seconds:'阅读时长', read_at:'最近阅读时间', created_at:'导入时间' }
+/* 快速筛选胶囊及其数量统计 */
+const filterTabs = computed(() => [
+  { id: 'all', label: '全部', count: items.value.length, hue: 'violet' },
+  { id: 'pinned', label: '置顶', count: items.value.filter(x => x.pinned).length, hue: 'amber' },
+  { id: 'read', label: '已读', count: items.value.filter(x => x.status === '已读').length, hue: 'teal' },
+  { id: 'unread', label: '未读', count: items.value.filter(x => x.status !== '已读').length, hue: 'indigo' },
+])
+const hasActiveFilter = computed(() => Boolean(filterQ.value.trim() || (isSaved.value && (quickFilter.value !== 'all' || yearFilter.value))))
+function clearFilters() {
+  filterQ.value = ''
+  quickFilter.value = 'all'
+  yearFilter.value = ''
+}
 const filtered = computed(() => {
   const q = filterQ.value.trim().toLowerCase()
-  const list = items.value.filter(
-    (x) =>
-      [x.title, x.doi, x.venue, ...x.authors, isSaved.value ? x.note : ''].join(' ').toLowerCase().includes(q),
-  )
+  const list = items.value.filter((x) => {
+    if (isSaved.value) {
+      if (quickFilter.value === 'pinned' && !x.pinned) return false
+      if (quickFilter.value === 'read' && x.status !== '已读') return false
+      if (quickFilter.value === 'unread' && x.status === '已读') return false
+      if (yearFilter.value && String(x.year || '') !== yearFilter.value) return false
+    }
+    return [x.title, x.doi, x.venue, ...x.authors, isSaved.value ? x.note : ''].join(' ').toLowerCase().includes(q)
+  })
   if (isSaved.value)
     list.sort((a, b) => {
       const pinDiff = Number(b.pinned) - Number(a.pinned)
@@ -98,6 +126,92 @@ const filtered = computed(() => {
     })
   return list
 })
+/* 文献微看板：统计已读率、置顶数与按发表年份分布 */
+const shelfStats = computed(() => {
+  const total = items.value.length
+  const readCount = items.value.filter(x => x.status === '已读').length
+  const pinnedCount = items.value.filter(x => x.pinned).length
+  const totalSec = items.value.reduce((n, x) => n + Number(x.read_seconds || 0), 0)
+  const map = new Map()
+  for (const x of items.value) {
+    const y = String(x.year || '').match(/\d{4}/)?.[0]
+    if (y) map.set(y, (map.get(y) || 0) + 1)
+  }
+  const years = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-10)
+  return {
+    total,
+    readCount,
+    pinnedCount,
+    readRate: total ? Math.round((readCount / total) * 100) : 0,
+    totalSec,
+    years,
+  }
+})
+const statsChartHost = ref(), hoverYear = ref(null)
+let statsChart, statsObserver
+function disposeStatsChart() {
+  statsObserver?.disconnect()
+  statsObserver = null
+  statsChart?.dispose()
+  statsChart = null
+}
+function drawStatsChart() {
+  if (!statsOpen.value || !isSaved.value || !statsChartHost.value || !shelfStats.value.years.length) {
+    disposeStatsChart()
+    return
+  }
+  if (!statsChart) {
+    statsChart = init(statsChartHost.value, null, { renderer: 'svg' })
+    statsChart.on('mouseover', e => { hoverYear.value = shelfStats.value.years[e.dataIndex] || null })
+    statsChart.on('mouseout', () => { hoverYear.value = null })
+    statsChart.on('click', e => {
+      const picked = shelfStats.value.years[e.dataIndex]?.[0] || ''
+      yearFilter.value = yearFilter.value === picked ? '' : picked
+    })
+    statsObserver = new ResizeObserver(() => statsChart?.resize())
+    statsObserver.observe(statsChartHost.value)
+  }
+  const css = getComputedStyle(statsChartHost.value)
+  const c9 = css.getPropertyValue('--cyan-9').trim() || '#00a2c7'
+  const i8 = css.getPropertyValue('--indigo-8').trim() || '#8da4ef'
+  const p9 = css.getPropertyValue('--pink-9').trim() || '#d6409f'
+  const v9 = css.getPropertyValue('--violet-9').trim() || '#6e56cf'
+  const labelColor = css.getPropertyValue('--text').trim() || '#334155'
+  const inkColor = css.getPropertyValue('--ink').trim() || '#0f172a'
+  const normalGrad = new graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: c9 }, { offset: 1, color: i8 }])
+  const activeGrad = new graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: p9 }, { offset: 1, color: v9 }])
+  const pairs = shelfStats.value.years
+  statsChart.setOption({
+    animationDuration: 240,
+    animation: !matchMedia('(prefers-reduced-motion: reduce)').matches,
+    grid: { top: 22, left: 8, right: 8, bottom: 20 },
+    xAxis: {
+      type: 'category',
+      data: pairs.map(([y]) => y),
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { fontSize: 11, fontWeight: 500, color: labelColor, margin: 6 },
+    },
+    yAxis: { type: 'value', show: false, max: v => Math.max(1, v.max) },
+    series: [{
+      type: 'bar',
+      barMaxWidth: 34,
+      itemStyle: { borderRadius: [6, 6, 1, 1] },
+      label: { show: true, position: 'top', distance: 4, fontSize: 11, fontWeight: 600, color: inkColor },
+      emphasis: { itemStyle: { color: activeGrad } },
+      data: pairs.map(([y, count]) => ({
+        value: count,
+        itemStyle: { color: yearFilter.value === y ? activeGrad : normalGrad },
+      })),
+    }],
+  })
+}
+watch([statsOpen, shelfStats, yearFilter, dark, isSaved], () => nextTick(drawStatsChart))
+onBeforeUnmount(disposeStatsChart)
+function onTableScroll() {
+  closePopups()
+  scrolled.value = (table.value?.scrollTop || 0) > 2
+}
 function formatAuthor(authors) {
   const first = (authors || []).map(a => String(a || '').trim()).find(Boolean)
   return first || '—'
@@ -123,7 +237,7 @@ function order(key) {
   ascending.value = sort.value === key ? !ascending.value : key === 'title'
   sort.value = key
 }
-watch(filterQ, () => {
+watch([filterQ, quickFilter, yearFilter], () => {
   page.value = 1
   selected.value = []
 })
@@ -392,17 +506,55 @@ async function clearAllHistory() {
     <div class="toolshelf">
       <ToggleGroupRoot v-if="isSaved" type="single" class="views" aria-label="文献视图"
         :model-value="prefs.libraryView" @update:model-value="value => { if (value) prefs.libraryView = value }">
-        <ToggleGroupItem value="grid" title="图标视图" aria-label="图标视图"><LayoutGrid :size="16"/><span>图标视图</span></ToggleGroupItem>
-        <ToggleGroupItem value="list" title="列表" aria-label="列表"><List :size="17"/><span>列表</span></ToggleGroupItem>
+        <ToggleGroupItem value="grid" title="图标视图" aria-label="图标视图">
+          <motion.i v-if="prefs.libraryView === 'grid'" class="view-pill" aria-hidden="true"
+            :layout-id="reduce ? undefined : 'shelf-view-pill'" :transition="{ type:'spring', stiffness:450, damping:34 }"/>
+          <LayoutGrid :size="16"/><span>图标视图</span>
+        </ToggleGroupItem>
+        <ToggleGroupItem value="list" title="列表" aria-label="列表">
+          <motion.i v-if="prefs.libraryView === 'list'" class="view-pill" aria-hidden="true"
+            :layout-id="reduce ? undefined : 'shelf-view-pill'" :transition="{ type:'spring', stiffness:450, damping:34 }"/>
+          <List :size="17"/><span>列表</span>
+        </ToggleGroupItem>
       </ToggleGroupRoot>
       <button v-if="!grid" class="density-btn" :aria-pressed="prefs.density === 'compact'"
         :title="prefs.density === 'compact' ? '切换为舒适行距' : '切换为紧凑行距'"
         @click="prefs.density = prefs.density === 'compact' ? 'comfortable' : 'compact'">
         <component :is="prefs.density === 'compact' ? Rows3 : Rows2" :size="16"/>
       </button>
+      <button v-if="isSaved" class="stats-toggle" :aria-pressed="statsOpen"
+        :title="statsOpen ? '收起文献统计看板' : '展开文献统计看板'" @click="statsOpen = !statsOpen">
+        <ChartColumn :size="15"/><span>统计</span>
+      </button>
       <button title="刷新列表" @click="load"><RefreshCw :size="15"/></button>
       <button v-if="!isSaved" class="btn-outline" :class="{danger:confirmClearAll}" :disabled="clearing||!items.length" @click="clearAllHistory">{{confirmClearAll?'确认清除全部记录？':'一键清除阅读历史'}}</button>
       <label class="shelf-search"><Search :size="16"/><input aria-label="筛选文献" v-model="filterQ" type="search" :placeholder="isSaved?'标题、作者、DOI 或备注':'搜索阅读历史'"/></label>
+    </div>
+    <div v-if="isSaved && statsOpen" class="stats-panel pt-stagger" style="--i:0">
+      <div class="stats-kpi">
+        <div class="kpi-head">
+          <strong>馆藏概览</strong>
+          <button v-if="yearFilter" type="button" class="year-clear" @click="yearFilter = ''">年份：{{ yearFilter }} ×</button>
+        </div>
+        <div class="kpi-nums">
+          <div><b class="kpi-val"><NumberFlow :value="shelfStats.total"/></b><small>总馆藏</small></div>
+          <div><b class="kpi-val teal"><NumberFlow :value="shelfStats.readCount"/></b><small>已读</small></div>
+          <div><b class="kpi-val amber"><NumberFlow :value="shelfStats.pinnedCount"/></b><small>已置顶</small></div>
+        </div>
+        <div class="read-meter">
+          <div class="read-meter-head"><span>已读进度</span><b><NumberFlow :value="shelfStats.readRate"/>%</b></div>
+          <div class="read-bar"><span :style="{ width: shelfStats.readRate + '%' }"></span></div>
+        </div>
+      </div>
+      <div class="stats-chart-box">
+        <div class="kpi-head">
+          <strong>发表年份分布</strong>
+          <small v-if="hoverYear">{{ hoverYear[0] }} 年 · {{ hoverYear[1] }} 篇（点击筛选）</small>
+          <small v-else-if="shelfStats.years.length">点击柱体按年份筛选</small>
+        </div>
+        <div v-if="shelfStats.years.length" ref="statsChartHost" class="stats-chart" aria-label="馆藏发表年份分布"></div>
+        <p v-else class="stats-empty">暂无可统计的发表年份</p>
+      </div>
     </div>
     <div v-if="selected.length" class="batch">
       <input v-if="grid" type="checkbox" aria-label="全选本页" :checked="!!rows.length && marked===rows.length"
@@ -418,17 +570,36 @@ async function clearAllHistory() {
         :checked="false" @change="markPage($event.target.checked)"/>
       <span><NumberFlow :value="filtered.length"/> 篇</span>
       <span>累计阅读 {{ duration(filtered.reduce((n,x)=>n+x.read_seconds,0)) }}</span>
+      <div class="quick-filters" role="group" aria-label="快速状态筛选">
+        <button
+          v-for="tab in filterTabs"
+          :key="tab.id"
+          type="button"
+          class="qf-chip"
+          :class="{ active: quickFilter === tab.id }"
+          :aria-pressed="quickFilter === tab.id"
+          :style="{ '--c3': `var(--${tab.hue}-3)`, '--c9': `var(--${tab.hue}-9)`, '--c11': `var(--${tab.hue}-11)` }"
+          @click="quickFilter = tab.id"
+        >
+          <motion.i v-if="quickFilter === tab.id" class="qf-pill" aria-hidden="true"
+            :layout-id="reduce ? undefined : 'shelf-quick-filter'" :transition="{ type:'spring', stiffness:450, damping:34 }"/>
+          <span>{{ tab.label }}</span>
+          <small>{{ tab.count }}</small>
+        </button>
+      </div>
       <div class="compact-sort">
         <select aria-label="排序" :value="sort" @change="order($event.target.value)">
           <option value="">最近打开</option>
           <option value="title">原文标题</option>
           <option v-for="(label,key) in columns" :key="key" :value="key">{{label}}</option>
         </select>
-        <button aria-label="切换排序方向" :disabled="!sort" @click="ascending=!ascending">{{ascending?'↑':'↓'}}</button>
+        <button aria-label="切换排序方向" :disabled="!sort" @click="ascending=!ascending">
+          <ArrowUp v-if="ascending" :size="15"/><ArrowDown v-else :size="15"/>
+        </button>
       </div>
     </div>
     <p v-if="error" role="alert">{{ error }} <button @click="load">重新加载</button></p>
-    <div ref="table" class="table-wrap" @scroll="closePopups()">
+    <div ref="table" class="table-wrap" @scroll="onTableScroll">
       <motion.div v-if="grid" class="tiles" :initial="reduce ? false : {opacity:0, y:4}"
         :animate="{opacity:1, y:0}" :transition="{duration:.17}">
         <template v-if="loading && !items.length">
@@ -463,7 +634,7 @@ async function clearAllHistory() {
       </motion.div>
       <motion.table v-else :class="{saved:isSaved}" :initial="reduce ? false : {opacity:0}"
         :animate="{opacity:1}" :transition="{duration:.15}">
-        <thead>
+        <thead :class="{ stuck: scrolled }">
           <tr>
             <th>
               <input
@@ -475,9 +646,12 @@ async function clearAllHistory() {
               />
             </th>
             <th>
-              <button v-if="isSaved" @click="order('title')">
-                原文标题 {{ sort === 'title' ? (ascending ? '↑' : '↓') : '' }}</button
-              ><template v-else>原文标题</template>
+              <button v-if="isSaved" class="sort-btn" :class="{ active: sort === 'title' }" @click="order('title')">
+                原文标题
+                <ArrowUp v-if="sort === 'title' && ascending" :size="13"/>
+                <ArrowDown v-else-if="sort === 'title'" :size="13"/>
+                <ArrowUpDown v-else class="sort-idle" :size="13"/>
+              </button><template v-else>原文标题</template>
             </th>
             <th>作者</th>
             <template v-if="isSaved">
@@ -485,8 +659,11 @@ async function clearAllHistory() {
                 v-for="(label,key) in columns"
                 :key="key"
               >
-                <button @click="order(key)">
-                  {{ label }} {{ sort === key ? (ascending ? '↑' : '↓') : '' }}
+                <button class="sort-btn" :class="{ active: sort === key }" @click="order(key)">
+                  {{ label }}
+                  <ArrowUp v-if="sort === key && ascending" :size="13"/>
+                  <ArrowDown v-else-if="sort === key" :size="13"/>
+                  <ArrowUpDown v-else class="sort-idle" :size="13"/>
                 </button>
               </th>
               <th>备注</th>
@@ -560,10 +737,10 @@ async function clearAllHistory() {
       <div class="empty" v-if="!loading && !error && !filtered.length">
         <Inbox :size="36" :stroke-width="1.4"/>
         {{
-          filterQ ? '没有符合条件的文献' : !isSaved ? '暂无阅读历史' : '拖入论文，或在详情页加入我的文献'
+          hasActiveFilter ? '没有符合条件的文献' : !isSaved ? '暂无阅读历史' : '拖入论文，或在详情页加入我的文献'
         }}
-        <button class="primary" v-if="isSaved && !filterQ" @click="emit('upload')"><Plus :size="16"/>选择论文文件</button>
-        <button v-if="filterQ" @click="filterQ=''">清空筛选</button>
+        <button class="primary" v-if="isSaved && !hasActiveFilter" @click="emit('upload')"><Plus :size="16"/>选择论文文件</button>
+        <button v-if="hasActiveFilter" class="btn-outline" @click="clearFilters">清空筛选</button>
       </div>
       <div class="pager" v-if="filtered.length">
         <span>{{'共 '+filtered.length+' 条'}}</span>
@@ -797,7 +974,62 @@ tbody tr:hover,
   .menu { animation:pt-pop var(--dur-2) var(--ease-out); transform-origin:top left }
   .empty > svg { animation:pt-float 4s ease-in-out infinite }
 }
-thead { position:sticky;top:0; z-index:1 }
+thead { position:sticky; top:0; z-index:2; transition:box-shadow var(--dur-2) var(--ease-out) }
+thead.stuck { box-shadow:0 6px 18px -10px rgba(15,23,42,.24) }
+.sort-btn { gap:4px; padding:2px 4px; border-radius:6px; font-weight:600; color:var(--ink) }
+.sort-btn.active { color:var(--violet-11) }
+.sort-idle { opacity:.68; color:var(--text); transition:opacity var(--dur-1) var(--ease-out) }
+.sort-btn:hover .sort-idle { opacity:1 }
+.stats-toggle {
+  height:36px; padding:0 11px !important; border:1px solid var(--line); border-radius:9px;
+  background:var(--surface); color:var(--text); font-size:13px; font-weight:550; gap:6px
+}
+.stats-toggle:hover,.stats-toggle[aria-pressed=true] {
+  border-color:var(--violet-8); background:var(--violet-3); color:var(--violet-11)
+}
+/* 文献统计微看板（可折叠） */
+.stats-panel {
+  display:grid; grid-template-columns:minmax(220px,300px) minmax(0,1fr); gap:16px;
+  padding:14px 18px; margin-bottom:12px; border-radius:14px;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--violet-2) 85%,transparent),color-mix(in srgb,var(--cyan-2) 72%,transparent));
+  border:1px solid color-mix(in srgb,var(--violet-6) 55%,var(--line));
+}
+.kpi-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px }
+.kpi-head strong { font-size:13px; font-weight:650; color:var(--ink) }
+.kpi-nums { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:12px }
+.kpi-nums > div {
+  padding:8px 10px; border-radius:10px;
+  background:color-mix(in srgb,var(--base) 82%,transparent); border:1px solid var(--line)
+}
+.kpi-val { display:block; font-size:19px; line-height:1.25; font-weight:700; color:var(--violet-11); font-variant-numeric:tabular-nums }
+.kpi-val.teal { color:var(--teal-11) }
+.kpi-val.amber { color:var(--amber-11) }
+.read-meter-head { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-bottom:5px }
+.read-meter-head b { color:var(--violet-11); font-variant-numeric:tabular-nums }
+.read-bar { height:6px; border-radius:999px; background:var(--slate-4); overflow:hidden }
+.read-bar span { display:block; height:100%; border-radius:inherit; background:var(--grad-brand); transition:width var(--dur-3) var(--ease-out) }
+.stats-chart-box { display:flex; flex-direction:column; min-width:0 }
+.stats-chart { flex:1; min-height:92px; width:100% }
+.stats-empty { margin:auto; font-size:12.5px; color:var(--muted) }
+.year-clear {
+  padding:2px 8px !important; border-radius:999px; font-size:11.5px; font-weight:600;
+  background:var(--pink-3); color:var(--pink-11)
+}
+/* 快速状态筛选胶囊 */
+.quick-filters { display:flex; align-items:center; gap:4px; flex-wrap:wrap }
+.qf-chip {
+  position:relative; isolation:isolate; padding:4px 10px; border-radius:999px;
+  font-size:12.5px; font-weight:550; color:var(--text); gap:5px;
+  border:1px solid transparent
+}
+.qf-chip:hover { color:var(--c11); background:color-mix(in srgb,var(--c3) 55%,transparent) }
+.qf-chip.active { color:var(--c11); font-weight:600 }
+.qf-chip.active:hover { background:transparent }
+.qf-pill {
+  position:absolute; inset:0; z-index:-1; border-radius:inherit;
+  background:var(--c3); border:1px solid color-mix(in srgb,var(--c9) 35%,transparent)
+}
+.qf-chip small { font-size:11.5px; color:inherit; opacity:.88; font-variant-numeric:tabular-nums }
 .pager { min-height:48px; border-top:1px solid var(--line); justify-content:flex-end; flex-wrap:wrap; padding:10px 4px 18px; margin-top:4px }
 .pager > span:first-child { margin-right:auto }
 .pager input { width:54px; text-align:center; border:1px solid var(--line); height:30px; border-radius:5px }
@@ -849,17 +1081,31 @@ progress::-webkit-progress-value { background:var(--solid) }
 .compact-sort { display:none; margin-left:auto; align-items:center; gap:4px }
 .grid .compact-sort { display:flex }
 .compact-sort select { height:31px; font-size:13px; padding:2px 6px }
-.compact-sort button { padding:4px 7px; font-size:16px }
+.compact-sort button {
+  height:31px; width:31px; padding:0; justify-content:center;
+  border:1px solid var(--border); border-radius:7px; background:var(--base); color:var(--text)
+}
+.compact-sort button:not(:disabled):hover { border-color:var(--violet-8); background:var(--violet-3); color:var(--violet-11) }
 .views { display:flex; background:var(--surface); padding:3px; border:1px solid var(--line); border-radius:10px; gap:2px }
-.views button { font-size:13px; gap:6px; padding:5px 9px; color:var(--muted); border-radius:7px; white-space:nowrap; transition:background-color var(--dur-2) var(--ease-out),color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out) }
-.views button[data-state=on] { box-shadow:var(--shadow4); background:var(--base); color:var(--violet-11); font-weight:600 }
+.views button {
+  position:relative; isolation:isolate; font-size:13px; gap:6px; padding:5px 10px;
+  color:var(--muted); border-radius:7px; white-space:nowrap;
+  transition:color var(--dur-2) var(--ease-out)
+}
+.views button:hover { background:transparent; color:var(--ink) }
+.views button[data-state=on] { color:var(--violet-11); font-weight:600 }
+.view-pill {
+  position:absolute; inset:0; z-index:-1; border-radius:inherit;
+  background:var(--base); box-shadow:var(--shadow4)
+}
 .views span { margin:0 }
 .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:26px 18px; padding:4px 5px 22px }
 .tile { position:relative; min-width:0; display:flex; flex-direction:column; gap:9px; border-radius:13px }
 .tile.chosen { background:transparent }
 .sheet {
   width:100%; aspect-ratio:1.42; overflow:hidden; justify-content:center; align-items:stretch;
-  background:#fff; padding:0; border:1px solid var(--line); border-radius:11px; position:relative;
+  background:#fff; padding:0; border:1px solid var(--border); border-radius:11px; position:relative;
+  box-shadow:0 2px 10px -6px rgba(15,23,42,.18);
   transition:transform var(--dur-3) var(--ease-out),box-shadow var(--dur-3) var(--ease-out),border-color var(--dur-2) var(--ease-out)
 }
 .tile:hover .sheet {
@@ -882,7 +1128,8 @@ progress::-webkit-progress-value { background:var(--solid) }
 .chosen .sheet { outline:2px solid var(--violet-9); outline-offset:2px }
 .tile .more,.pick {
   position:absolute; top:8px; width:26px; height:26px; background:var(--base); border-radius:7px;
-  display:flex; align-items:center; justify-content:center; box-shadow:var(--shadow4); color:var(--text)
+  display:flex; align-items:center; justify-content:center; box-shadow:var(--shadow4); color:var(--text);
+  transition:opacity var(--dur-2) var(--ease-out),transform var(--dur-2) var(--ease-spring)
 }
 .pick { left:8px; cursor:pointer }
 .tile .more { right:8px }
@@ -896,13 +1143,14 @@ progress::-webkit-progress-value { background:var(--solid) }
 .tile progress { width:100%; margin-top:-4px }
 .tile .note,.tile input:not([type]) { width:100%; white-space:nowrap; height:24px; color:var(--muted); font-size:12px }
 @media(hover:hover) {
-  .tile:not(.chosen) .pick,.tile .more { opacity:0 }
-  .tile:hover .more,.tile:focus-within .more,.tile:not(.chosen):hover .pick,.tile:not(.chosen):focus-within .pick,.tiles:has(.chosen) .tile .pick { opacity:1 }
+  .tile:not(.chosen) .pick,.tile .more { opacity:0; transform:scale(.9) }
+  .tile:hover .more,.tile:focus-within .more,.tile:not(.chosen):hover .pick,.tile:not(.chosen):focus-within .pick,.tiles:has(.chosen) .tile .pick { opacity:1; transform:scale(1) }
 }
 @media(prefers-reduced-motion:no-preference) {
   .sheet:hover img,.sheet:hover .record { transform:scale(1.02) }
 }
 @container (width < 740px) {
+  .stats-panel { grid-template-columns:1fr }
   table,thead,tbody { display:block }
   thead tr { background:var(--rail); display:flex; align-items:center; border-radius:8px }
   thead th { padding:6px; border:0 }
@@ -936,7 +1184,7 @@ progress::-webkit-progress-value { background:var(--solid) }
   .batch { gap:8px }
 }
 @container (width < 520px) {
-  .views span { display:none }
+  .views span,.stats-toggle span { display:none }
   .tiles { grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 12px }
   .tile-title { font-size:13px }
   .record { font-size:9px; padding:10px }

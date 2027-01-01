@@ -8,6 +8,7 @@ import { notice } from './labels'
 import Settings from './Settings.vue'
 import CommandPalette from './CommandPalette.vue'
 import Discovery from './Discovery.vue'
+import NumberFlow from '@number-flow/vue'
 import {
   LibraryBig, History, Globe, Copy, Settings as SettingsIcon, Moon, Sun, X, UploadCloud,
   Search,
@@ -21,6 +22,9 @@ import {
   BookOpen,
   PanelRight,
   Sparkles,
+  Calendar,
+  BookMarked,
+  Quote,
 } from '@lucide/vue'
 import ChatPanel from './ChatPanel.vue'
 import Platforms from './Platforms.vue'
@@ -31,6 +35,15 @@ import Mark from './Mark.vue'
 const Graph = defineAsyncComponent(() => import('./App.vue'))
 
 const reduce = useReducedMotion()
+/* 根据后台消息映射右下角任务卡片的阶段指示点（affectUI 运行态范式） */
+const taskSteps = ['提交', '解析', '书目', '就绪']
+const taskStep = computed(() => {
+  const m = message.value || ''
+  if (/贡献|完成|就绪|分析/.test(m)) return 3
+  if (/书目|引用|补全|检索|摘要|匹配/.test(m)) return 2
+  if (/解析|提取|读取|排队|队列|打开/.test(m)) return 1
+  return 0
+})
 const icons = { '上传论文': Plus, 我的文献: LibraryBig, 阅读历史: History, 文献搜索: Search, 知识图谱: Network, 平台聚合: Globe }
 /* 侧栏入口各自对应一个 Radix 色相，增强视觉区分度 */
 const hues = { '上传论文': 'indigo', 我的文献: 'violet', 阅读历史: 'amber', 文献搜索: 'cyan', 知识图谱: 'pink', 平台聚合: 'teal' }
@@ -783,8 +796,8 @@ async function openGraph(sample = false) {
       </div>
       <button class="rail-toggle" :title="prefs.collapsed?'展开侧栏':'收起侧栏'"
         :aria-label="prefs.collapsed?'展开侧栏':'收起侧栏'" @click="prefs.collapsed=!prefs.collapsed">
-        <svg viewBox="0 0 8 12" width="7" height="11" aria-hidden="true">
-          <path :d="prefs.collapsed ? 'M2 1 L7 6 L2 11 Z' : 'M6 1 L1 6 L6 11 Z'" fill="currentColor"/>
+        <svg class="rail-arrow" viewBox="0 0 8 12" width="7" height="11" aria-hidden="true">
+          <path d="M6 1 L1 6 L6 11 Z" fill="currentColor"/>
         </svg>
       </button>
     </nav>
@@ -801,10 +814,21 @@ async function openGraph(sample = false) {
       <UploadCloud :size="42"/>松开以导入论文
     </div>
     <div v-if="busy" class="status-pill" role="status" aria-live="polite">
-      <LoaderCircle :size="16" class="spin" />
-      <span class="status-text">{{ percent !== null ? message + ' · ' + percent + '%' : message }}</span>
-      <progress v-if="percent !== null" :value="percent" max="100" />
-      <button v-if="uploading" :disabled="cancelled" @click="cancelUpload">停止</button>
+      <div class="pill-main">
+        <LoaderCircle :size="16" class="spin" />
+        <span class="status-text">{{ percent !== null ? message + ' · ' + percent + '%' : message }}</span>
+        <button v-if="uploading" :disabled="cancelled" @click="cancelUpload">停止</button>
+      </div>
+      <div class="pill-meter">
+        <div class="pill-track">
+          <span class="pill-fill" :class="{ indeterminate: percent === null }" :style="percent !== null ? { width: percent + '%' } : undefined"></span>
+        </div>
+        <div v-if="!uploading" class="pill-steps" aria-hidden="true">
+          <span v-for="(label, idx) in taskSteps" :key="label" :class="{ done: idx < taskStep, active: idx === taskStep }">
+            <i></i>{{ label }}
+          </span>
+        </div>
+      </div>
     </div>
     <Graph v-if="view" :dataset="dataset" @back="back" @read="fromGraph" />
     <Platforms v-if="visited" v-show="!view && shelf==='平台聚合'"/>
@@ -815,17 +839,22 @@ async function openGraph(sample = false) {
         </button>
         <strong>{{ pageTitle }}</strong>
         <span class="head-spacer"></span>
-        <button v-if="paper" class="primary grad-warm" :disabled="!ready" @click="openGraph()">
+        <button v-if="paper" class="secondary-cta" :disabled="!ready" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
-        <button v-if="paper" class="primary grad-cool" :disabled="!hasPdf" @click="openPdf()">
+        <button v-if="paper" class="primary" :disabled="!hasPdf" @click="openPdf()">
           <BookOpen :size="17"/>阅读 PDF
         </button>
         <template v-if="!paper">
           <button class="cmd-trigger" title="命令面板" @click="palette.open()">
             <Search :size="15"/><span>命令</span><kbd>{{shortcutLabel(prefs.shortcuts['文献搜索'])}}</kbd>
           </button>
-          <button class="icon" :title="dark?'切换到浅色':'切换到深色'" @click="toggleTheme"><component :is="dark?Sun:Moon" :size="18"/></button>
+          <button class="icon theme-swap-btn" :title="dark?'切换到浅色':'切换到深色'" @click="toggleTheme">
+            <Transition name="pt-icon-swap" mode="out-in">
+              <Sun v-if="dark" key="sun" :size="18"/>
+              <Moon v-else key="moon" :size="18"/>
+            </Transition>
+          </button>
           <button class="icon" v-if="shelf==='文献搜索'" title="检索设置" aria-label="检索设置" @click="searchOptions.showModal()"><SlidersHorizontal :size="18" /></button>
         </template>
         <div v-if="busy" class="top-progress" aria-hidden="true"></div>
@@ -865,6 +894,17 @@ async function openGraph(sample = false) {
           <p v-if="paper.institutions.length" class="institutions-row">
             <span v-for="(inst, idx) in paper.institutions" :key="idx">{{ inst }}</span>
           </p>
+          <div class="meta-badges" v-if="paper.year || paper.date || paper.refs?.length || later.length">
+            <span v-if="paper.year || paper.date" class="meta-pill pill-indigo">
+              <Calendar :size="13"/>{{ paper.year || String(paper.date).slice(0, 4) }}
+            </span>
+            <span v-if="paper.refs?.length" class="meta-pill pill-violet">
+              <BookMarked :size="13"/>参考文献 <NumberFlow :value="paper.refs.length"/>
+            </span>
+            <span v-if="later.length" class="meta-pill pill-cyan">
+              <Quote :size="13"/>施引文献 <span class="meta-num"><NumberFlow :value="later.length"/>{{ laterMore ? '+' : '' }}</span>
+            </span>
+          </div>
         </div>
         <dl class="pt-stagger" style="--i:1">
           <dt>摘要</dt>
@@ -1071,12 +1111,14 @@ async function openGraph(sample = false) {
 .rail :is(.navigation,.bottom) button:hover svg { transform:scale(1.1) rotate(-6deg) }
 .rail-toggle {
   position:absolute; top:50%; right:0; transform:translate(50%,-50%);
-  width:16px; height:40px; padding:0; justify-content:center;
-  background:var(--base); color:var(--muted);
-  border:1px solid var(--line); border-radius:999px;
+  width:18px; height:40px; padding:0; justify-content:center;
+  background:var(--elevated); color:var(--text);
+  border:1px solid var(--border); border-radius:999px;
   box-shadow:var(--shadow4); z-index:13
 }
 .rail-toggle:hover { background:var(--wash); color:var(--violet-11); border-color:var(--violet-7) }
+.rail-arrow { transition:transform var(--dur-3) var(--ease-spring) }
+.reader.collapsed .rail-arrow { transform:rotate(180deg) }
 .rail-tooltip {
   position:fixed; transform:translateY(-50%); z-index:4000; pointer-events:none;
   padding:6px 11px; border-radius:8px; font-size:12px; font-weight:550; white-space:nowrap;
@@ -1108,10 +1150,21 @@ async function openGraph(sample = false) {
 .reader.collapsed .rail { padding:0 9px }
 .reader.collapsed .rail :is(span,kbd) { display:none }
 .reader.collapsed .rail :is(.navigation button,.bottom button,.brand) { justify-content:center; padding-inline:0 }
-.grad-warm { background:var(--grad-warm) !important; background-size:160% 100% !important }
-.grad-cool { background:var(--grad-cool) !important; background-size:160% 100% !important }
-.grad-warm:not(:disabled):hover { box-shadow:0 6px 20px -4px color-mix(in srgb,var(--pink-9) 48%,transparent) }
-.grad-cool:not(:disabled):hover { box-shadow:0 6px 20px -4px color-mix(in srgb,var(--cyan-9) 48%,transparent) }
+.reader.collapsed .rail .import { width:42px; height:42px; padding:0; margin-inline:auto; border-radius:12px }
+/* 详情页次级 CTA：采用渐变描边降级，让「阅读 PDF」成为唯一实心主焦点 */
+.secondary-cta {
+  padding:8px 15px; font-weight:var(--fontWeightSemibold); white-space:nowrap;
+  color:var(--pink-11);
+  border:1.5px solid transparent;
+  background:linear-gradient(var(--base),var(--base)) padding-box,var(--grad-warm) border-box;
+  box-shadow:0 2px 8px color-mix(in srgb,var(--pink-9) 14%,transparent);
+}
+.secondary-cta:not(:disabled):hover {
+  background:linear-gradient(var(--pink-3),var(--pink-3)) padding-box,var(--grad-warm) border-box;
+  color:var(--pink-11); transform:translateY(-1px);
+  box-shadow:0 6px 18px -6px color-mix(in srgb,var(--pink-9) 42%,transparent)
+}
+.secondary-cta:active:not(:disabled) { transform:scale(.97) }
 .workspace { min-width:0 }
 .workspace header { position:sticky; top:0; gap:10px }
 .workspace header strong { font-size:17px; font-weight:630; letter-spacing:-.2px }
@@ -1138,16 +1191,32 @@ async function openGraph(sample = false) {
 }
 .status-pill {
   position:fixed; right:20px; bottom:20px; z-index:3100;
-  display:flex; align-items:center; gap:10px; max-width:min(420px,calc(100vw - 32px));
-  padding:10px 14px; border-radius:12px;
-  background:linear-gradient(var(--elevated),var(--elevated)) padding-box,var(--grad-brand) border-box;
-  border:1px solid transparent; box-shadow:var(--shadow16);
+  display:flex; flex-direction:column; gap:8px; width:min(360px,calc(100vw - 32px));
+  padding:12px 14px; border-radius:14px;
+  background:linear-gradient(color-mix(in srgb,var(--elevated) 92%,transparent),color-mix(in srgb,var(--elevated) 92%,transparent)) padding-box,var(--grad-brand) border-box;
+  backdrop-filter:blur(18px) saturate(160%);
+  -webkit-backdrop-filter:blur(18px) saturate(160%);
+  border:1.5px solid transparent; box-shadow:var(--shadow16);
   color:var(--ink); font-size:13px
 }
-.status-pill .status-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.status-pill progress { width:84px; height:5px; accent-color:var(--violet-9); flex:none }
+.pill-main { display:flex; align-items:center; gap:9px; min-width:0 }
+.status-pill .status-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550 }
 .status-pill button { padding:4px 9px; font-size:12px; border:1px solid var(--border); background:var(--surface); white-space:nowrap }
-.status-pill svg { color:var(--violet-11) }
+.status-pill svg { color:var(--violet-11); flex:none }
+.pill-meter { display:flex; flex-direction:column; gap:7px }
+.pill-track { position:relative; height:4px; border-radius:999px; background:var(--slate-4); overflow:hidden }
+.pill-fill {
+  display:block; height:100%; border-radius:inherit; background:var(--grad-brand);
+  transition:width var(--dur-2) var(--ease-out)
+}
+.pill-fill.indeterminate { width:38%; position:absolute; inset:0 auto 0 0 }
+.pill-steps { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:11px; color:var(--muted) }
+.pill-steps span { display:inline-flex; align-items:center; gap:4px; transition:color var(--dur-2) var(--ease-out) }
+.pill-steps i { width:6px; height:6px; border-radius:50%; background:var(--slate-6); transition:background-color var(--dur-2) var(--ease-out),transform var(--dur-2) var(--ease-spring) }
+.pill-steps span.done { color:var(--teal-11) }
+.pill-steps span.done i { background:var(--teal-9) }
+.pill-steps span.active { color:var(--violet-11); font-weight:600 }
+.pill-steps span.active i { background:var(--violet-9); transform:scale(1.25) }
 .drop-zone {
   position:fixed; inset:12px; z-index:20; color:var(--violet-11); pointer-events:none;
   background:color-mix(in srgb,var(--base) 85%,transparent);
@@ -1157,6 +1226,7 @@ async function openGraph(sample = false) {
 }
 @media(prefers-reduced-motion:no-preference) {
   .status-pill .spin { animation:spin .9s linear infinite }
+  .pill-fill.indeterminate { animation:pt-indeterminate 1.25s ease-in-out infinite }
   .status-pill { animation:pt-pop var(--dur-2) var(--ease-spring) }
   .rail-tooltip { animation:pt-pop var(--dur-2) var(--ease-out) }
   .drop-zone { animation:pt-pop var(--dur-2) var(--ease-out) }
@@ -1179,6 +1249,17 @@ article { font-size:16px; line-height:1.85 }
 .authors-row,.institutions-row { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 10px }
 .authors-row,.authors,.link { color:var(--blue) }
 .institutions-row { margin:10px auto 12px; font-size:14px; color:var(--muted) }
+.meta-badges {
+  display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:12px
+}
+.meta-pill {
+  display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:999px;
+  font-size:12.5px; font-weight:550; font-variant-numeric:tabular-nums
+}
+.meta-num { display:inline-flex; align-items:baseline }
+.pill-indigo { background:var(--indigo-3); color:var(--indigo-11) }
+.pill-violet { background:var(--violet-3); color:var(--violet-11) }
+.pill-cyan { background:var(--cyan-3); color:var(--cyan-11) }
 .keywords-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px }
 .explain-chip {
   padding:3px 11px; border-radius:999px; font-size:14px; line-height:1.45;
@@ -1321,6 +1402,7 @@ dd { margin:0; color:var(--text) }
   .reader .rail,.reader.collapsed .rail { padding:0 7px }
   .rail :is(span,kbd),.rail-toggle { display:none }
   .rail :is(button,.brand) { padding-inline:0; justify-content:center }
+  .rail .import { width:42px; height:42px; padding:0; margin-inline:auto; border-radius:12px }
 }
 @media(max-width:740px){
   .bibliography { grid-template-columns:1fr; gap:0 }
@@ -1337,7 +1419,7 @@ dd { margin:0; color:var(--text) }
   .reading-area { position:relative }
   .reading-area :deep(.chat) { position:absolute; inset:0 0 0 auto; min-width:min(340px,100vw); box-shadow:var(--shadow16) }
   .split { display:none }
-  header .primary,.graph-link { padding:9px; font-size:13px }
+  header .primary,header .secondary-cta,.graph-link { padding:8px 10px; font-size:13px }
   dl { display:block }
   dt { margin-top:12px }
 }

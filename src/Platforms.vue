@@ -1,7 +1,10 @@
 <script setup>
 import { computed, nextTick, onUnmounted, ref } from 'vue'
+import { motion, useReducedMotion } from 'motion-v'
 import { toast } from 'vue-sonner'
 import { Globe, ArrowLeft, ArrowRight, RotateCw, House, ChevronDown, ChevronLeft, ChevronRight, Plus, X, Pencil, Trash2, PanelLeft, Copy, ExternalLink, Check } from '@lucide/vue'
+
+const reduce = useReducedMotion()
 
 // 兼容旧版缓存：若平台名曾存为中文译名，则还原为英文原名。
 const zhToEn = {
@@ -164,7 +167,7 @@ const unsubscribe = desktop?.listen((id, url) => {
 })
 onUnmounted(() => { observer.disconnect(); unsubscribe?.() })
 
-const dialog = ref(), editing = ref(), name = ref(''), address = ref(''), warning = ref('')
+const dialog = ref(), confirmDialog = ref(), pendingRemove = ref(null), editing = ref(), name = ref(''), address = ref(''), warning = ref('')
 function edit(site) {
   group.value = site?.group || '中文'
   editing.value = site
@@ -173,7 +176,18 @@ function edit(site) {
   warning.value = ''
   dialog.value.showModal()
 }
-function save(remove = false) {
+function askRemove() {
+  if (!editing.value) return
+  pendingRemove.value = editing.value
+  nextTick(() => confirmDialog.value?.showModal())
+}
+function confirmRemove() {
+  const target = pendingRemove.value
+  pendingRemove.value = null
+  confirmDialog.value?.close()
+  if (target) save(true, true)
+}
+function save(remove = false, confirmed = false) {
   let url
   if (!remove) {
     if (!name.value.trim()) return warning.value = '请输入网站名称'
@@ -190,7 +204,7 @@ function save(remove = false) {
   const label = name.value.trim()
   const site = { name: label, url, group: group.value }
   if (old) {
-    if (remove && !window.confirm('确认删除「' + old.name + '」？')) return
+    if (remove && !confirmed) return askRemove()
     const index = next.indexOf(old)
     if (remove) next.splice(index, 1)
     else next[index] = site
@@ -238,6 +252,13 @@ if (sites.value.length) openSite(sites.value.find(s => s.name === '知网') || s
         <a v-if="current" :href="current.url" target="_blank" rel="noopener" title="在系统浏览器中打开"><ExternalLink :size="17"/></a>
         <div ref="strip" class="strip" role="tablist" aria-label="已打开的平台标签">
           <div v-for="tab in tabs" :key="tab.id" class="tab" :class="{selected: tab === current}">
+            <motion.i
+              v-if="tab === current"
+              class="tab-pill"
+              aria-hidden="true"
+              :layout-id="reduce ? undefined : 'platform-active-tab'"
+              :transition="{ type: 'spring', stiffness: 420, damping: 34 }"
+            />
             <button role="tab" :aria-selected="tab === current" :tabindex="tab === current ? 0 : -1"
               :title="tab.title" @keydown="onTabKey($event, tab)" @click="select(tab.id)"><span>{{ tab.title }}</span></button>
             <button title="关闭标签页" @click="close(tab)"><X :size="14"/></button>
@@ -276,61 +297,126 @@ if (sites.value.length) openSite(sites.value.find(s => s.name === '知网') || s
         <label>网址<input v-model="address" required placeholder="请输入网址"></label>
         <p role="alert">{{ warning }}</p>
         <footer>
-          <button v-if="editing" type="button" class="delete" @click="save(true)"><Trash2 :size="15"/>删除</button>
+          <button v-if="editing" type="button" class="delete" @click="askRemove"><Trash2 :size="15"/>删除</button>
           <button type="button" @click="dialog.close()">取消</button><button class="primary">确定</button>
         </footer>
       </form>
+    </dialog>
+    <dialog ref="confirmDialog" class="confirm-dialog" aria-labelledby="platform-confirm-title" @close="pendingRemove = null" @click.self="confirmDialog?.close()">
+      <h2 id="platform-confirm-title">删除平台入口</h2>
+      <p>确认从平台列表中删除「{{ pendingRemove?.name }}」？不会影响外部网站数据。</p>
+      <div class="confirm-actions">
+        <button type="button" class="btn-outline" @click="confirmDialog?.close()">取消</button>
+        <button type="button" class="btn-danger" @click="confirmRemove">确认删除</button>
+      </div>
     </dialog>
   </div>
 </template>
 
 <style scoped>
 .platforms, .bar, .strip, .tab, .site, footer, .heading, label { display:flex; align-items:center }
-.platforms { height:100dvh; min-width:0; align-items:stretch; background:var(--base) }
-aside { background:var(--surface); width:180px; overflow:auto; padding:16px 8px; border-right:1px solid var(--line); color:var(--text) }
+.platforms { height:100dvh; min-width:0; align-items:stretch; background:transparent }
+aside {
+  background:color-mix(in srgb,var(--surface) 78%,transparent);
+  backdrop-filter:blur(14px) saturate(150%);
+  -webkit-backdrop-filter:blur(14px) saturate(150%);
+  width:190px; overflow:auto; padding:16px 10px 28px 16px; border-right:1px solid var(--line); color:var(--text)
+}
 button { justify-content:center; padding:7px; gap:5px }
-button:not(.primary):hover { background:var(--slate-4); color:var(--blue) }
+button:not(.primary):not(.btn-danger):hover { background:var(--teal-3); color:var(--teal-11) }
 button:disabled { opacity:.32; cursor:default }
-.add { width:100%; background:var(--wash); color:var(--blue); font-weight:600; margin-bottom:14px }
-.add svg { color:var(--blue) }
-.site,.tab { border-radius:8px }
-.group { width:100%; justify-content:start; font-weight:600; font-size:13px; color:var(--ink); margin-top:5px }
+/* 统一采用 teal-cyan 渐变，与侧栏平台聚合主题色协调 */
+.add {
+  width:100%; background:linear-gradient(135deg,var(--teal-9),var(--cyan-9)); background-size:160% 100%; color:#fff;
+  font-weight:600; margin-bottom:14px; padding:9px 10px;
+  box-shadow:0 4px 14px -6px color-mix(in srgb,var(--teal-9) 60%,transparent)
+}
+.add:hover { background-position:100% 0; color:#fff !important; transform:translateY(-1px) }
+.add svg { color:#fff }
+.site,.tab { border-radius:9px }
+.group { width:100%; justify-content:start; font-weight:600; font-size:13px; color:var(--ink); margin-top:6px }
+.group svg { transition:transform var(--dur-2) var(--ease-out); color:var(--teal-11) }
 .folded { transform:rotate(-90deg) }
-.site { margin:2px 0; font-size:13px; height:37px }
+.site {
+  margin:2px 0; font-size:13px; height:36px;
+  transition:background-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out)
+}
 .site button:first-child { cursor:grab }
 .site button:first-child,.tab button:first-child { min-width:0; flex:1; justify-content:start; padding-left:10px }
 span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-.edit { display:none }
-.site:hover .edit,.site:focus-within .edit { display:flex }
-.selected { background:var(--indigo-4); color:var(--blue); font-weight:600 }
+.edit { opacity:0; pointer-events:none; transition:opacity var(--dur-1) var(--ease-out) }
+.site:hover .edit,.site:focus-within .edit { opacity:1; pointer-events:auto }
+.site.selected {
+  background:linear-gradient(90deg,var(--teal-4),transparent);
+  box-shadow:inset 3px 0 0 var(--teal-9);
+  color:var(--teal-11); font-weight:600
+}
+.site.selected button:not(.edit):hover { background:transparent }
 section { display:flex; flex:1; min-width:0; flex-direction:column; position:relative }
-.bar { height:50px; padding:0 8px; border-bottom:1px solid var(--line) }
-.bar a { padding:7px; color:inherit }
-.site-search { width:100%; background:var(--base); margin-bottom:8px }
-.tab.selected { background:var(--base); box-shadow:var(--shadow4) }
-.bar { background:var(--rail) }
+.bar {
+  height:50px; padding:0 8px; border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--rail) 78%,transparent);
+  backdrop-filter:blur(14px) saturate(160%);
+  -webkit-backdrop-filter:blur(14px) saturate(160%);
+}
+.bar a { padding:7px; color:inherit; border-radius:var(--borderRadiusXLarge) }
+.bar a:hover { background:var(--teal-3); color:var(--teal-11) }
+.site-search {
+  width:100%; background:var(--base); margin-bottom:10px;
+  border:1.5px solid var(--line); border-radius:9px; padding:0 10px; height:34px; font-size:13px;
+  transition:border-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out)
+}
+.site-search:focus {
+  outline:none; border-color:transparent;
+  background:linear-gradient(var(--base),var(--base)) padding-box,var(--grad-cool) border-box;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--teal-9) 16%,transparent)
+}
+.tab { position:relative; isolation:isolate; min-width:0; flex:0 0 164px; font-size:13px }
+.tab-pill {
+  position:absolute; inset:0; z-index:-1; border-radius:inherit;
+  background:var(--base); border:1px solid color-mix(in srgb,var(--teal-8) 45%,var(--line));
+  box-shadow:var(--shadow4)
+}
+.tab.selected { color:var(--teal-11); font-weight:600 }
+.tab.selected button:hover { background:transparent }
 .platforms section { height:auto }
 .notice { line-height:1.8; color:var(--muted) }
 .notice a { justify-content:center; padding:10px; font-weight:600 }
 .bar>button svg { width:17px; height:17px }
 .strip { min-width:0; flex:1; margin:0 10px; gap:5px; overflow:auto; scrollbar-width:none; scroll-behavior:auto }
-.tab { min-width:0; flex:0 0 164px; font-size:13px }
 webview { flex:1; min-height:0; width:100%; min-width:0 }
-.progress { position:absolute; top:48px; width:100%; height:2px; background:linear-gradient(90deg,var(--wash),var(--solid),var(--wash)); background-size:200%; animation:flow 1.4s linear infinite }
-@keyframes flow { to { background-position:200% } }
+.progress {
+  position:absolute; top:48px; width:100%; height:2.5px;
+  background:var(--grad-brand); background-size:200% 100%; animation:flow 1.2s linear infinite
+}
+@keyframes flow { to { background-position:200% 0 } }
 .notice { margin:auto; text-align:center; max-width:85%; overflow-wrap:anywhere }
-.notice button { margin:auto; color:var(--blue) }
-dialog { border:0; border-radius:12px; padding:22px 26px; width:min(420px,92vw); color:inherit }
+.notice button { margin:auto; color:var(--violet-11) }
+dialog { border:1px solid var(--border); border-radius:16px; padding:22px 26px; width:min(420px,92vw); color:inherit }
+.confirm-dialog h2 { margin:0 0 10px; font-size:18px }
+.confirm-dialog p { margin:0 0 20px; color:var(--text); line-height:1.65; font-size:14px }
+.confirm-actions { display:flex; justify-content:flex-end; gap:10px }
+.btn-outline { border:1px solid var(--border); border-radius:8px; height:36px; padding:0 14px; background:var(--base); color:var(--text) }
+.btn-danger { background:var(--danger); color:#fff; height:36px; padding:0 16px; border-radius:8px; font-weight:600 }
+.btn-danger:hover { opacity:.9; background:var(--danger); color:#fff }
 
 .heading { justify-content:space-between; font-weight:600; font-size:17px }
 label { margin-top:18px; gap:15px }
-input,select { flex:1; min-width:0; padding:9px; border:1px solid var(--border); border-radius:5px; font-size:14px }
+input,select { flex:1; min-width:0; padding:9px; border:1px solid var(--border); border-radius:8px; font-size:14px }
 footer { justify-content:flex-end; gap:10px }
 .delete,p[role] { color:var(--danger); margin-right:auto }
-.notice>svg { color:var(--blue) }
-.notice h2 { margin:12px 0 6px; color:var(--ink) }
+.notice>svg {
+  width:56px; height:56px; padding:14px; border-radius:50%;
+  background:linear-gradient(135deg,var(--teal-9),var(--cyan-9)); color:#fff;
+  box-shadow:0 8px 20px -6px color-mix(in srgb,var(--teal-9) 55%,transparent)
+}
+.notice h2 { margin:14px 0 6px; color:var(--ink) }
 .notice p { margin:0 auto; max-width:360px }
-.notice a { width:fit-content; margin:12px auto; padding:7px 14px; background:var(--wash); border-radius:8px }
+.notice a {
+  width:fit-content; margin:14px auto; padding:8px 16px;
+  background:var(--grad-brand); color:#fff; border-radius:10px; box-shadow:var(--glow)
+}
+.notice a:hover { text-decoration:none; transform:translateY(-1px) }
 @media(prefers-reduced-motion:reduce) { .progress {animation:none} }
 @media(max-width:680px) { aside {width:134px} .add {padding:8px 0; font-size:12px; gap:3px} .bar {padding:0;flex-wrap:wrap;height:auto} .strip {flex:1 1 55%} .bar a {padding:3px} .bar>button {padding:3px} .strip {margin:0} }
 </style>

@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Search, ArrowUpRight, FileText, Hash, Link2, Tags } from '@lucide/vue'
 import { motion, useReducedMotion } from 'motion-v'
 import { prefs, shortcutLabel } from './preferences'
@@ -11,6 +11,16 @@ const query = defineModel('query')
 const mode = defineModel('mode')
 const field = ref()
 const reduce = useReducedMotion()
+// 窄屏下缩短占位文案，避免 375px 视口被硬截断。
+const narrow = ref(false)
+let mq
+const syncNarrow = () => { narrow.value = Boolean(mq?.matches) }
+onMounted(() => {
+  mq = window.matchMedia('(max-width: 570px)')
+  syncNarrow()
+  mq.addEventListener?.('change', syncNarrow)
+})
+onBeforeUnmount(() => mq?.removeEventListener?.('change', syncNarrow))
 const examples = [
   [FileText, '论文标题', 'Attention Is All You Need', 'indigo'],
   [Hash, 'arXiv ID', '1706.03762', 'cyan'],
@@ -31,7 +41,7 @@ defineExpose({focus: () => { field.value.focus(); field.value.select() }})
       <h1>检索<span class="grad-text">学术文献</span></h1>
       <div class="lookup">
         <input ref="field" v-model="query" type="search" aria-label="搜索论文"
-          placeholder="输入论文标题、DOI、arXiv ID 或关键词…"
+          :placeholder="narrow ? '搜索标题、DOI 或 arXiv ID' : '输入论文标题、DOI、arXiv ID 或关键词…'"
           maxlength="500" :disabled="busy"/>
         <button v-if="!query" type="button" class="kbd-btn" title="打开命令面板" @click="emit('openPalette')">
           <kbd>{{shortcutLabel(prefs.shortcuts['文献搜索'])}}</kbd>
@@ -138,7 +148,7 @@ h3 { font-size:17px; margin:32px 2px 16px }
   .illustration,.lookup button span { display:none }
   .discovery { padding:18px; border-radius:14px }
   .lookup { gap:6px; padding:5px }
-  .lookup input { font-size:13px }
+  .lookup input { font-size:13px; padding-left:6px }
   .lookup .primary { padding:9px }
 }
 

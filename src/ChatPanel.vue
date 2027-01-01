@@ -3,7 +3,13 @@ import { notice } from './labels'
 import { ref, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { marked } from 'marked'
 import katex from 'katex'
-import { Plus, Mic, Square, ArrowUp, X, Sparkles, ArrowUpRight, Copy } from '@lucide/vue'
+import { Plus, Mic, Square, ArrowUp, X, Sparkles, ArrowUpRight, Copy, Lightbulb, Cpu, FlaskConical } from '@lucide/vue'
+
+const starterPrompts = [
+  { icon: Lightbulb, tag: '核心问题', text: '这篇论文解决了什么问题？', hue: 'indigo' },
+  { icon: Cpu, tag: '方法直觉', text: '用一个例子解释核心方法', hue: 'violet' },
+  { icon: FlaskConical, tag: '实验验证', text: '作者如何验证实验结果？', hue: 'cyan' },
+]
 
 const props = defineProps({ job: String })
 const messages = ref([]),
@@ -44,9 +50,13 @@ function pages(text) {
   const matches = text.matchAll(/第\s*(\d+)\s*页|\b(?:p\.|page)\s*(\d+)\b/gi)
   return [...new Set([...matches].map(m=>Number(m[1] || m[2])).filter(n=>n>0))]
 }
-// 标准 Markdown（marked）+ 标准 LaTeX 数学公式（KaTeX）+ 行内可点击页码徽章渲染器。
+// 标准 Markdown（marked）+ 标准 LaTeX 数学公式（KaTeX）+ 代码块一键复制 + 行内可点击页码徽章渲染器。
 const mdRenderer = new marked.Renderer()
 mdRenderer.html = ({ text }) => escapeHtml(text)
+mdRenderer.code = ({ text, lang }) => {
+  const label = escapeHtml((lang || '').trim().split(/\s+/)[0] || 'code')
+  return `<div class="code-block"><div class="code-head"><span>${label}</span><button type="button" class="code-copy">复制</button></div><pre><code>${escapeHtml(text)}</code></pre></div>`
+}
 marked.setOptions({ gfm: true, breaks: true, renderer: mdRenderer })
 
 function escapeHtml(str) {
@@ -86,6 +96,19 @@ function renderMarkdown(source) {
   return html.replace(/@@PTMATH(\d+)@@/g, (_, idx) => stash[Number(idx)] || '')
 }
 function onLogClick(e) {
+  const copyBtn = e.target.closest?.('.code-copy')
+  if (copyBtn) {
+    const code = copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || ''
+    navigator.clipboard.writeText(code).then(() => {
+      copyBtn.textContent = '已复制'
+      copyBtn.dataset.copied = 'true'
+      setTimeout(() => {
+        copyBtn.textContent = '复制'
+        delete copyBtn.dataset.copied
+      }, 1500)
+    }).catch(() => { error.value = '复制代码失败，请手动选择' })
+    return
+  }
   const chip = e.target.closest?.('.page-chip')
   if (!chip) return
   const page = Number(chip.dataset.page)
@@ -273,21 +296,30 @@ onBeforeUnmount(() => {
     </div>
     <div class="log" ref="log" aria-live="polite" @scroll="onLogScroll" @click="onLogClick">
       <div v-if="!messages.length && !restoring" class="intro">
+        <div class="intro-badge"><Sparkles :size="15"/><span>论文阅读助手</span></div>
         <strong>从这篇论文开始</strong>
         <button
-          v-for="q in ['这篇论文解决了什么问题？', '用一个例子解释核心方法', '作者如何验证实验结果？']"
-          :key="q"
+          v-for="item in starterPrompts"
+          :key="item.text"
+          class="starter-card"
+          :style="{ '--c3': `var(--${item.hue}-3)`, '--c8': `var(--${item.hue}-8)`, '--c11': `var(--${item.hue}-11)` }"
           @click="
-            question = q;
+            question = item.text;
             input.focus()
           "
         >
-          {{ q }} <ArrowUpRight :size="15"/>
+          <component :is="item.icon" class="starter-icon" :size="16"/>
+          <span class="starter-body"><small>{{ item.tag }}</small>{{ item.text }}</span>
+          <ArrowUpRight class="starter-arrow" :size="15"/>
         </button>
       </div>
       <div v-for="(m, i) in messages" :key="i" :class="m.role">
         <template v-if="m.role==='user'">{{ m.content }}</template>
         <template v-else>
+          <div v-if="waiting && i === messages.length - 1" class="stream-status" role="status" aria-live="polite">
+            <i class="pulse-dot" aria-hidden="true"></i>
+            <span>{{ m.content ? '正在结合原文生成…' : '正在结合原文思考…' }}</span>
+          </div>
           <div v-if="m.content" class="md-body" v-html="renderMarkdown(m.content)"></div>
           <div v-else-if="waiting" class="typing-dots" aria-label="正在生成回答"><i></i><i></i><i></i></div>
           <div class="answer-actions" v-if="m.content && (!waiting || i < messages.length - 1)">
@@ -406,25 +438,62 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 18px;
+  padding: 26px 18px;
+  /* 上下边缘柔和渐隐遮罩（shadcn AI Elements 范式），避免顶部露出半截旧按钮 */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 28px, #000 calc(100% - 26px), transparent 100%);
 }
 .intro {
-  margin:clamp(20px,6vh,80px) 0;
+  margin:clamp(16px,5vh,64px) 0;
+}
+.intro-badge {
+  display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px;
+  background:var(--violet-3); color:var(--violet-11); font-size:12px; font-weight:600; margin-bottom:10px;
 }
 .intro strong {
   display: block;
-  margin-bottom: 16px;
-  font: 600 17px var(--font);
+  margin-bottom: 14px;
+  font: 650 18px var(--font);
+  letter-spacing: -.2px;
 }
-.intro button,
-.file {
+.starter-card {
+  width: 100%;
   text-align: left;
   padding: 11px 12px;
-  border-radius:var(--borderRadiusXLarge);
-  color: var(--text);
-  margin: 7px 0;
+  border-radius: 12px;
+  color: var(--ink);
+  margin: 9px 0;
   border: 1px solid var(--line);
-  font-size: 13px;
+  background: color-mix(in srgb, var(--base) 88%, transparent);
+  font-size: 13.5px;
+  gap: 11px;
+  transition: border-color var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+.starter-card:hover {
+  border-color: var(--c8);
+  background: linear-gradient(135deg, var(--c3), transparent 78%);
+  color: var(--ink);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px -14px color-mix(in srgb, var(--c8) 70%, transparent);
+}
+.starter-icon {
+  width: 32px; height: 32px; padding: 7px; border-radius: 9px;
+  background: var(--c3); color: var(--c11); flex: none;
+  transition: transform var(--dur-3) var(--ease-spring);
+}
+.starter-card:hover .starter-icon { transform: scale(1.08) rotate(-5deg); }
+.starter-body { flex: 1; min-width: 0; line-height: 1.45; font-weight: 550; }
+.starter-body small { display: block; margin: 0 0 2px; font-size: 11px; font-weight: 600; color: var(--c11); }
+.starter-arrow { color: var(--muted); transition: transform var(--dur-2) var(--ease-spring), color var(--dur-2) var(--ease-out); }
+.starter-card:hover .starter-arrow { transform: translate(2px, -2px); color: var(--c11); }
+.file {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--borderRadiusXLarge);
+  color: var(--text);
+  margin: 4px 4px 6px 0;
+  border: 1px solid var(--line);
+  font-size: 12.5px;
 }
 .user,
 .assistant {
@@ -495,14 +564,28 @@ p {
   color: var(--danger);
   padding: 0 14px;
 }
-.intro button { width:100%; justify-content:space-between }
-.intro button svg,.heading>svg { color:var(--blue) }
-.intro button:hover { border-color:var(--indigo-7); color:var(--blue) }
-.intro button { padding:12px; line-height:1.65; margin:10px 0; border-radius:10px }
+.heading>svg { color:var(--pink-9) }
 textarea:focus-visible { outline:none }
-.composer:focus-within { box-shadow:0 0 0 3px var(--wash) }
+.composer:focus-within {
+  border-color: transparent;
+  background: linear-gradient(var(--base), var(--base)) padding-box, var(--grad-brand) border-box;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--violet-9) 14%, transparent);
+}
 .send:not(:disabled):hover { background-position:100% 0; box-shadow:var(--glow); transform:scale(1.06) }
 .assistant { line-height:1.85; white-space:normal }
+.stream-status {
+  display:inline-flex; align-items:center; gap:7px; margin-bottom:8px; padding:3px 10px;
+  border-radius:999px; font-size:12px; font-weight:550; color:var(--violet-11);
+  border:1px solid transparent;
+  background:linear-gradient(var(--violet-2),var(--violet-2)) padding-box,var(--grad-brand) border-box;
+}
+.pulse-dot {
+  width:7px; height:7px; border-radius:50%; background:var(--violet-9); flex:none;
+}
+@media(prefers-reduced-motion:no-preference) {
+  .pulse-dot { animation:pt-pulse 1.4s ease-in-out infinite }
+}
+@keyframes pt-pulse { 0%,100% { opacity:.35; transform:scale(.85) } 50% { opacity:1; transform:scale(1.2) } }
 .confirm-danger { color:var(--danger); background:var(--red-3); font-size:12px; font-weight:600; padding:4px 8px }
 .jump-bottom {
   align-self:center; margin:0 0 8px; padding:4px 12px; font-size:12px;
@@ -530,6 +613,22 @@ textarea:focus-visible { outline:none }
   margin:8px 0; padding:6px 12px; border-left:3px solid var(--indigo-7);
   background:var(--surface); border-radius:0 8px 8px 0; color:var(--text)
 }
+.md-body :deep(.code-block) {
+  margin:10px 0; border-radius:10px; border:1px solid var(--line);
+  background:var(--surface); overflow:hidden
+}
+.md-body :deep(.code-head) {
+  display:flex; align-items:center; justify-content:space-between;
+  padding:5px 10px; font-size:11px; color:var(--muted);
+  border-bottom:1px solid var(--line); background:color-mix(in srgb,var(--rail) 70%,transparent)
+}
+.md-body :deep(.code-copy) {
+  padding:2px 8px; border-radius:6px; font-size:11px; font-weight:550;
+  color:var(--violet-11); background:var(--violet-3)
+}
+.md-body :deep(.code-copy:hover) { background:var(--violet-4) }
+.md-body :deep(.code-copy[data-copied="true"]) { background:var(--teal-3); color:var(--teal-11) }
+.md-body :deep(.code-block pre) { margin:0; border:0; border-radius:0; background:transparent }
 .md-body :deep(pre) {
   margin:8px 0; padding:10px 12px; border-radius:8px; background:var(--surface);
   border:1px solid var(--line); overflow:auto; font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace
