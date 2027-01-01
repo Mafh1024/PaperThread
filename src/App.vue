@@ -417,7 +417,11 @@ section { position:relative; min-width:0; overflow:hidden; background:var(--surf
 .canvas { position:absolute; inset:0 }
 .legend,.tools,.status { position:absolute; top:18px; left:18px }
 .legend,.tools,.directions button {
-  gap:2px; padding:4px; background:var(--base); box-shadow:var(--shadow4);
+  gap:2px; padding:4px;
+  background:color-mix(in srgb,var(--base) 72%,transparent);
+  backdrop-filter:blur(14px) saturate(160%);
+  -webkit-backdrop-filter:blur(14px) saturate(160%);
+  box-shadow:var(--shadow4);
   border:1px solid var(--line); border-radius:12px
 }
 .tools { left:auto; right:18px }
@@ -427,6 +431,9 @@ i { width:9px; height:9px; border-radius:50%; background:var(--tone); box-shadow
 b { color:var(--muted); font-size:12px; font-weight:500; font-variant-numeric:tabular-nums }
 .directions { position:absolute; bottom:16px; left:16px }
 aside { overflow:auto; padding:var(--spacingHorizontalXXL); border-left:1px solid var(--line); scrollbar-width:thin }
+@media(prefers-reduced-motion:no-preference) {
+  aside > * { animation:pt-rise var(--dur-3) var(--ease-out) both }
+}
 .caption,.row span,.refs svg { color:var(--blue) }
 .caption { font-weight:600 }
 .caption button { margin-left:auto; font-size:12px }
@@ -447,8 +454,12 @@ h3 svg { color:var(--accent) }
 .row span { min-width:22px; font-size:11px; font-variant-numeric:tabular-nums }
 .row.linked { background:var(--wash); color:var(--blue) }
 .chips button.linked { box-shadow:inset 0 0 0 1.5px currentColor; background:color-mix(in srgb,var(--accent) 20%,transparent) }
-.change { background:var(--wash); color:var(--blue); padding:8px 12px; margin-top:12px; font-weight:550 }
-.change:hover { background:var(--indigo-4) }
+.change {
+  background:var(--grad-brand); background-size:160% 100%; color:#fff;
+  padding:8px 14px; margin-top:12px; font-weight:600;
+  box-shadow:0 2px 10px color-mix(in srgb,var(--violet-9) 30%,transparent)
+}
+.change:hover { background-position:100% 0; color:#fff; transform:translateY(-1px); box-shadow:var(--glow) }
 .usage,details { margin-top:14px; font-size:13px; line-height:1.75 }
 summary { cursor:pointer; color:var(--blue) }
 @container (width < 672px) {

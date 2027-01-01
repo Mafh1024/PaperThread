@@ -431,13 +431,18 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   margin: 14px 0;
 }
+@media(prefers-reduced-motion:no-preference) {
+  .user, .assistant { animation: pt-rise-clean var(--dur-2) var(--ease-out) }
+}
 .user {
-  background: var(--wash);
+  background: var(--grad-brand);
+  color: #fff;
   padding: 10px 14px;
   border-radius: 14px 14px 2px 14px;
   width: fit-content;
   max-width: 95%;
   margin-left: auto;
+  box-shadow: 0 4px 14px -6px color-mix(in srgb,var(--violet-9) 55%,transparent);
 }
 .composer {
   border: 1px solid var(--border);
@@ -471,7 +476,8 @@ textarea {
   width: 28px;
   height: 28px;
   justify-content: center;
-  background:var(--solid);
+  background: var(--grad-brand);
+  background-size: 160% 100%;
   color: white;
   border-radius: 50%;
   margin-left: auto;
@@ -495,7 +501,7 @@ p {
 .intro button { padding:12px; line-height:1.65; margin:10px 0; border-radius:10px }
 textarea:focus-visible { outline:none }
 .composer:focus-within { box-shadow:0 0 0 3px var(--wash) }
-.send:not(:disabled):hover { background:var(--hover) }
+.send:not(:disabled):hover { background-position:100% 0; box-shadow:var(--glow); transform:scale(1.06) }
 .assistant { line-height:1.85; white-space:normal }
 .confirm-danger { color:var(--danger); background:var(--red-3); font-size:12px; font-weight:600; padding:4px 8px }
 .jump-bottom {

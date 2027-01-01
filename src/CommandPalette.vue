@@ -255,6 +255,9 @@ function scrollActive() {
   overflow: hidden;
   border-radius: 16px;
 }
+@media(prefers-reduced-motion:no-preference) {
+  .cmd-palette[open] { animation: pt-pop var(--dur-3) var(--ease-spring); transform-origin: top center; }
+}
 .cmd-box {
   display: flex;
   flex-direction: column;
@@ -314,11 +317,12 @@ function scrollActive() {
   color: var(--muted);
 }
 .cmd-list button.active {
-  background: var(--wash);
-  color: var(--blue);
+  background: linear-gradient(90deg, var(--violet-3), transparent);
+  box-shadow: inset 3px 0 0 var(--violet-9);
+  color: var(--violet-11);
 }
 .cmd-list button.active svg {
-  color: var(--blue);
+  color: var(--violet-11);
 }
 .cmd-label {
   flex: 1;

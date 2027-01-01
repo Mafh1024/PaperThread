@@ -82,9 +82,10 @@ function turn(n) {
         </div>
         <p v-if="!items.length">没有匹配的文献，请更换检索词或放宽筛选条件。</p>
         <div
-          class="entry"
-          v-for="x in items.slice((page - 1) * 10, page * 10)"
+          class="entry pt-stagger"
+          v-for="(x,i) in items.slice((page - 1) * 10, page * 10)"
           :key="x.id"
+          :style="{ '--i': i }"
         >
           <div>
             <a @click.prevent="$emit('open',x.id)" :href="'?paper=' + encodeURIComponent(x.id)">{{ x.title }}</a>
@@ -136,7 +137,9 @@ form {
   color:var(--muted);
 }
 form:focus-within {
-  border-color:var(--indigo-8); box-shadow:0 0 0 3px var(--wash);
+  border-color:transparent;
+  background:linear-gradient(var(--base),var(--base)) padding-box,var(--grad-brand) border-box;
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--violet-9) 14%,transparent),var(--glow);
 }
 form input {
   flex: 1;
@@ -145,8 +148,15 @@ form input {
 }
 form button { padding:10px 24px }
 .bar b span { color:var(--muted); font-size:13px; margin-left:10px; white-space:nowrap }
-.entry small span { display:flex; align-items:center; gap:4px; font-weight:550; color:var(--blue) }
-.pages button { padding:8px 14px; background:var(--wash); color:var(--blue) }
+.entry small span {
+  display:flex; align-items:center; gap:4px; font-weight:550;
+  background:var(--teal-3); color:var(--teal-11); border-radius:999px; padding:1px 9px
+}
+.pages button {
+  padding:8px 16px; background:var(--grad-brand); background-size:160% 100%;
+  color:#fff; font-weight:600; box-shadow:0 2px 8px color-mix(in srgb,var(--violet-9) 28%,transparent)
+}
+.pages button:not(:disabled):hover { background-position:100% 0; color:#fff; transform:translateY(-1px); box-shadow:var(--glow) }
 .columns,
 .entry {
   display: grid;
@@ -154,10 +164,10 @@ form button { padding:10px 24px }
   gap:clamp(18px,3vw,40px);
 }
 .filters {
-  background: var(--surface);
+  background:linear-gradient(160deg,var(--violet-2),var(--cyan-2));
   padding:20px; border:1px solid var(--line); position:sticky; top:calc(var(--topbar) + 18px);
   align-self: start;
-  border-radius: 12px;
+  border-radius: 14px;
 }
 .filters strong,.bar b { font:600 16px/1.5 system-ui; color:var(--ink); margin:0 }
 .entry a:hover { color:var(--blue); text-decoration:underline; text-underline-offset:4px }
@@ -192,9 +202,15 @@ input[type='checkbox'] {
 }
 .entry {
   grid-template-columns: minmax(0, 1fr) auto;
-  padding: 24px 0;
+  padding: 22px 14px;
   border-bottom: 1px solid var(--line);
+  border-radius: 10px;
   overflow-wrap: anywhere;
+  transition: background-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+.entry:hover {
+  background: linear-gradient(90deg, var(--indigo-2), transparent 65%);
+  box-shadow: inset 3px 0 0 var(--violet-9);
 }
 .entry a {
   display: block;
@@ -202,7 +218,9 @@ input[type='checkbox'] {
   font-size:19px; letter-spacing:-.25px;
   font-weight: 650;
   line-height: 1.4;
+  transition: transform var(--dur-2) var(--ease-out), color var(--dur-1) var(--ease-out);
 }
+.entry:hover a { transform: translateX(3px); }
 .by {
   margin-top:8px; color:var(--text);
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
@@ -219,7 +237,11 @@ small {
   margin: 6px 0;
 }
 .count {
-  color: var(--blue);
+  background: var(--grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 700;
   text-align: right;
   font-size: 20px;
   font-variant-numeric: tabular-nums;
@@ -227,6 +249,9 @@ small {
 .count small {
   display: block;
   font-size: 13px;
+  color: var(--muted);
+  -webkit-text-fill-color: var(--muted);
+  font-weight: 400;
 }
 .pages {
   justify-content: center;

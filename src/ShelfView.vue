@@ -438,7 +438,7 @@ async function clearAllHistory() {
             <span class="skeleton sk-title short"></span>
           </div>
         </template>
-        <div v-for="item in rows" :key="item.id" class="tile" :class="{chosen:selected.includes(item.id)}"
+        <div v-for="(item,i) in rows" :key="item.id" class="tile pt-stagger" :style="{ '--i': i }" :class="{chosen:selected.includes(item.id)}"
           @contextmenu.prevent="context($event,item)">
           <button class="sheet" :title="'查看 · '+item.title" @click="emit('open',item.id)">
             <img v-if="hasCover(item)" :src="coverUrl(item)" alt="" loading="lazy" draggable="false"
@@ -514,9 +514,11 @@ async function clearAllHistory() {
             </th>
           </tr>
           <tr
-            v-for="item in block.rows"
+            v-for="(item,i) in block.rows"
             v-show="!collapsed[block.label]"
             :key="item.id"
+            class="pt-stagger"
+            :style="{ '--i': i }"
             :class="{ chosen: selected.includes(item.id) }"
             @contextmenu.prevent="context($event, item)"
           >
@@ -690,14 +692,17 @@ td {
   font-variant-numeric: tabular-nums;
 }
 th {
-  background:var(--rail);
+  background:linear-gradient(90deg,var(--indigo-2),var(--violet-2));
   color:var(--ink);
   font-weight: 600;
   padding-block: 9px;
 }
 .period {
   background:var(--surface);
-  color:var(--blue);
+  color:var(--violet-11);
+}
+.period button {
+  background:var(--grad-text); -webkit-background-clip:text; background-clip:text; color:transparent; font-weight:600;
 }
 td:nth-child(2) {
   width: 44%;
@@ -786,7 +791,12 @@ tbody tr:hover,
 .collection { min-width:0; flex:1; display:flex; flex-direction:column; padding:var(--spacingHorizontalXXL) var(--spacingHorizontalXXL) 0; container-type:inline-size }
 .pager,.batch,.summary { display:flex; align-items:center; gap:6px }
 .summary,.batch { flex-wrap:wrap; gap:16px; min-height:40px; margin-bottom:8px; font-size:13px }
-.batch { padding:6px 10px; background:var(--wash); color:var(--blue); border-radius:6px }
+.batch { padding:6px 10px; background:linear-gradient(90deg,var(--violet-3),var(--cyan-3)); color:var(--violet-11); border-radius:8px }
+@media(prefers-reduced-motion:no-preference) {
+  .batch { animation:pt-pop var(--dur-2) var(--ease-out) }
+  .menu { animation:pt-pop var(--dur-2) var(--ease-out); transform-origin:top left }
+  .empty > svg { animation:pt-float 4s ease-in-out infinite }
+}
 thead { position:sticky;top:0; z-index:1 }
 .pager { min-height:48px; border-top:1px solid var(--line); justify-content:flex-end; flex-wrap:wrap; padding:10px 4px 18px; margin-top:4px }
 .pager > span:first-child { margin-right:auto }
@@ -841,15 +851,20 @@ progress::-webkit-progress-value { background:var(--solid) }
 .compact-sort select { height:31px; font-size:13px; padding:2px 6px }
 .compact-sort button { padding:4px 7px; font-size:16px }
 .views { display:flex; background:var(--surface); padding:3px; border:1px solid var(--line); border-radius:10px; gap:2px }
-.views button { font-size:13px; gap:6px; padding:5px 9px; color:var(--muted); border-radius:7px; white-space:nowrap }
-.views button[data-state=on] { box-shadow:var(--shadow4); background:var(--base); color:var(--blue); font-weight:600 }
+.views button { font-size:13px; gap:6px; padding:5px 9px; color:var(--muted); border-radius:7px; white-space:nowrap; transition:background-color var(--dur-2) var(--ease-out),color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out) }
+.views button[data-state=on] { box-shadow:var(--shadow4); background:var(--base); color:var(--violet-11); font-weight:600 }
 .views span { margin:0 }
 .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:26px 18px; padding:4px 5px 22px }
 .tile { position:relative; min-width:0; display:flex; flex-direction:column; gap:9px; border-radius:13px }
 .tile.chosen { background:transparent }
 .sheet {
   width:100%; aspect-ratio:1.42; overflow:hidden; justify-content:center; align-items:stretch;
-  background:#fff; padding:0; border:1px solid var(--line); border-radius:10px; position:relative
+  background:#fff; padding:0; border:1px solid var(--line); border-radius:11px; position:relative;
+  transition:transform var(--dur-3) var(--ease-out),box-shadow var(--dur-3) var(--ease-out),border-color var(--dur-2) var(--ease-out)
+}
+.tile:hover .sheet {
+  transform:translateY(-4px); border-color:var(--violet-7);
+  box-shadow:0 14px 30px -14px color-mix(in srgb,var(--violet-9) 55%,transparent)
 }
 .sheet img {
   width:100%; height:100%; object-fit:cover; object-position:top center; background:#fff;
@@ -857,11 +872,14 @@ progress::-webkit-progress-value { background:var(--solid) }
 }
 .record {
   width:100%; height:100%; text-align:left; padding:16px; font:11px/1.4 var(--serif);
-  color:#333b51; background:#fff; overflow-wrap:anywhere; overflow:hidden
+  color:#333b51; background:#fff; overflow-wrap:anywhere; overflow:hidden;
+  border-top:4px solid transparent;
+  background-image:linear-gradient(#fff,#fff),var(--grad-brand);
+  background-origin:border-box; background-clip:padding-box,border-box
 }
 .record b,.record span { display:block; margin-top:8px }
 .record span { font-size:9px; color:#697590 }
-.chosen .sheet { outline:2px solid var(--solid); outline-offset:1px }
+.chosen .sheet { outline:2px solid var(--violet-9); outline-offset:2px }
 .tile .more,.pick {
   position:absolute; top:8px; width:26px; height:26px; background:var(--base); border-radius:7px;
   display:flex; align-items:center; justify-content:center; box-shadow:var(--shadow4); color:var(--text)
@@ -941,15 +959,18 @@ progress::-webkit-progress-value { background:var(--solid) }
 th:first-child,td:first-child { padding-left:12px }
 thead th:first-child { border-top-left-radius:9px }
 thead th:last-child { border-top-right-radius:9px }
-tbody tr:hover { background:var(--surface) }
+tbody tr:hover { background:linear-gradient(90deg,var(--violet-2),transparent 70%); box-shadow:inset 3px 0 0 var(--violet-9) }
 tbody tr.chosen { background:var(--wash) }
 .summary { color:var(--muted) }
 .summary span { display:flex; gap:4px }
-.summary span:first-of-type { color:var(--ink); font-weight:600 }
+.summary span:first-of-type { color:var(--violet-11); font-weight:650 }
 @media(max-width:1400px) { .date { width:96px; max-width:106px } }
 @media(min-width:1401px) { .date { white-space:nowrap } }
 .empty { display:grid; justify-items:center; gap:16px; margin:10vh auto; padding:38px 14px; color:var(--muted); text-align:center }
-.empty>svg { color:var(--blue) }
+.empty>svg {
+  width:64px; height:64px; padding:15px; border-radius:50%;
+  background:var(--grad-brand); color:#fff; box-shadow:var(--glow)
+}
 .summary span+span { padding-left:16px; border-left:1px solid var(--line) }
 @media(max-width:700px) {
   .toolshelf label { order:-1; flex-basis:100%; max-width:none }

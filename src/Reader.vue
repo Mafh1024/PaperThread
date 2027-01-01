@@ -32,6 +32,12 @@ const Graph = defineAsyncComponent(() => import('./App.vue'))
 
 const reduce = useReducedMotion()
 const icons = { '上传论文': Plus, 我的文献: LibraryBig, 阅读历史: History, 文献搜索: Search, 知识图谱: Network, 平台聚合: Globe }
+/* 侧栏入口各自对应一个 Radix 色相，增强视觉区分度 */
+const hues = { '上传论文': 'indigo', 我的文献: 'violet', 阅读历史: 'amber', 文献搜索: 'cyan', 知识图谱: 'pink', 平台聚合: 'teal' }
+const hueStyle = (name) => {
+  const h = hues[name] || 'indigo'
+  return { '--h3': `var(--${h}-3)`, '--h4': `var(--${h}-4)`, '--h9': `var(--${h}-9)`, '--h11': `var(--${h}-11)` }
+}
 const savedRail = window.platformTabs?.loadRail?.() || JSON.parse(localStorage.getItem('rail') || '[]')
 const rail = ref([...new Set([...savedRail.map(name => name==='上传 PDF'?'上传论文':name), ...Object.keys(icons)])].filter(name => icons[name]))
 let dragging
@@ -731,7 +737,7 @@ async function openGraph(sample = false) {
 </script>
 
 <template>
-  <Toaster :theme="dark?'dark':'light'" position="top-center" container-aria-label="消息通知" :toast-options="{closeButtonAriaLabel:'关闭通知'}" close-button/>
+  <Toaster :theme="dark?'dark':'light'" rich-colors position="top-center" container-aria-label="消息通知" :toast-options="{closeButtonAriaLabel:'关闭通知'}" close-button/>
   <Settings ref="settings"/>
   <CommandPalette
     ref="palette"
@@ -754,9 +760,10 @@ async function openGraph(sample = false) {
   <div class="reader" :inert="pdfOpen" :class="{collapsed:prefs.collapsed}" @dragover="dragOver" @drop.prevent="dropFiles"
     @dragleave="!$event.relatedTarget && (dropping=false)">
     <nav class="rail" aria-label="主导航">
-      <div class="brand"><Mark /><span>PaperThread</span></div>
+      <div class="brand"><Mark /><span class="grad-text">PaperThread</span></div>
       <div class="navigation">
         <button v-for="name in rail" :key="name" :title="name" :aria-label="name"
+          :style="hueStyle(name)"
           :class="{ import: name === '上传论文', chosen: activeSection===name }"
           :aria-current="activeSection===name ? 'page' : undefined"
           :disabled="(name==='上传论文' && uploading) || (name==='知识图谱' && !!paper && !ready)"
@@ -808,10 +815,10 @@ async function openGraph(sample = false) {
         </button>
         <strong>{{ pageTitle }}</strong>
         <span class="head-spacer"></span>
-        <button v-if="paper" class="primary" :disabled="!ready" @click="openGraph()">
+        <button v-if="paper" class="primary grad-warm" :disabled="!ready" @click="openGraph()">
           <Network :size="17" />知识图谱
         </button>
-        <button v-if="paper" class="primary" :disabled="!hasPdf" @click="openPdf()">
+        <button v-if="paper" class="primary grad-cool" :disabled="!hasPdf" @click="openPdf()">
           <BookOpen :size="17"/>阅读 PDF
         </button>
         <template v-if="!paper">
@@ -839,7 +846,7 @@ async function openGraph(sample = false) {
         @open="loadJob"
       />
       <article v-if="paper">
-        <div class="titleblock">
+        <div class="titleblock pt-stagger" style="--i:0">
           <h1>{{ paper.title }}</h1>
           <div class="authors-row">
             <template v-if="paper.authors?.length">
@@ -859,7 +866,7 @@ async function openGraph(sample = false) {
             <span v-for="(inst, idx) in paper.institutions" :key="idx">{{ inst }}</span>
           </p>
         </div>
-        <dl>
+        <dl class="pt-stagger" style="--i:1">
           <dt>摘要</dt>
           <dd class="prose-measure">{{ paper.abstract || '未获取到原文摘要' }}</dd>
           <dt>关键词</dt>
@@ -881,7 +888,7 @@ async function openGraph(sample = false) {
           <dt>DOI</dt><dd class="mono-num">{{ paper.doi || '未收录' }}</dd>
           <dt>发表时间</dt><dd class="mono-num">{{ paper.date || paper.year || '未收录' }}</dd>
         </dl>
-        <nav class="actions">
+        <nav class="actions pt-stagger" style="--i:2">
           <button @click="copyCitation"><Copy :size="16"/>{{copied?'已复制':'复制引用'}}</button>
           <button :disabled="saving" :aria-pressed="paper.saved" @click="collect">
             <LibraryBig :size="16" />{{ paper.saved ? '移出我的文献' : '加入我的文献' }}
@@ -907,14 +914,15 @@ async function openGraph(sample = false) {
             >跳转原链接</a
           >
         </nav>
-        <div class="bibliography">
+        <div class="bibliography pt-stagger" style="--i:3">
           <div>
             <h2>参考文献</h2>
             <p v-if="!paper.refs.length">暂无参考文献</p>
             <button
               v-for="(x,i) in paper.refs.slice(0, refsShown)"
               :key="x.node || x.openalex || i"
-              class="citation"
+              class="citation pt-stagger"
+              :style="{ '--i': i }"
               :title="x.title"
               @click="explore(x)"
             >
@@ -946,7 +954,8 @@ async function openGraph(sample = false) {
             <button
               v-for="(x,i) in later"
               :key="x.node || x.openalex || i"
-              class="citation"
+              class="citation pt-stagger"
+              :style="{ '--i': i }"
               :title="x.title"
               @click="explore(x)"
             >
@@ -1031,19 +1040,35 @@ async function openGraph(sample = false) {
 </template>
 
 <style scoped>
-.reader { display:grid; grid-template-columns:var(--rail-width,214px) minmax(0,1fr); min-height:100dvh }
+.reader {
+  display:grid; grid-template-columns:var(--rail-width,214px) minmax(0,1fr); min-height:100dvh;
+  transition:grid-template-columns var(--dur-3) var(--ease-out)
+}
 .rail {
-  background:var(--rail); position:sticky; top:0; height:100dvh; border-right:1px solid var(--line);
+  background:color-mix(in srgb,var(--rail) 70%,transparent);
+  backdrop-filter:blur(18px) saturate(160%);
+  -webkit-backdrop-filter:blur(18px) saturate(160%);
+  position:sticky; top:0; height:100dvh; border-right:1px solid var(--line);
   display:flex; flex-direction:column; padding:0 14px; min-width:0; z-index:12
 }
 .rail .brand { height:var(--topbar); flex:none; padding:0 9px }
+.rail .brand:hover :deep(svg) { transform:rotate(-8deg) scale(1.06) }
 .navigation { flex:1; overflow:auto; padding-block:16px; scrollbar-width:thin }
 .rail :is(.navigation,.bottom) button {
-  width:100%; font-size:14px; font-weight:500; gap:12px; padding:12px 14px;
-  color:var(--text); border-radius:var(--radius); margin-bottom:5px; white-space:nowrap
+  width:100%; font-size:14px; font-weight:500; gap:11px; padding:9px 12px;
+  color:var(--text); border-radius:var(--radius); margin-bottom:6px; white-space:nowrap
 }
-.rail :is(.navigation,.bottom) button svg { width:19px; height:19px }
-.rail :is(.navigation,.bottom) button:hover { background:var(--slate-4) }
+.rail :is(.navigation,.bottom) button svg {
+  width:30px; height:30px; padding:6px; border-radius:8px; flex:none;
+  transition:transform var(--dur-3) var(--ease-spring),background-color var(--dur-2) var(--ease-out)
+}
+.rail .navigation button:not(.import) svg {
+  color:var(--h11,var(--blue)); background:var(--h3,var(--wash))
+}
+.rail .bottom button svg { color:var(--slate-11); background:var(--slate-3) }
+.rail .navigation button:not(.import):hover { background:var(--h3,var(--slate-4)); color:var(--h11,var(--ink)) }
+.rail .bottom button:hover { background:var(--slate-3); color:var(--ink) }
+.rail :is(.navigation,.bottom) button:hover svg { transform:scale(1.1) rotate(-6deg) }
 .rail-toggle {
   position:absolute; top:50%; right:0; transform:translate(50%,-50%);
   width:16px; height:40px; padding:0; justify-content:center;
@@ -1051,23 +1076,42 @@ async function openGraph(sample = false) {
   border:1px solid var(--line); border-radius:999px;
   box-shadow:var(--shadow4); z-index:13
 }
-.rail-toggle:hover { background:var(--wash); color:var(--blue); border-color:var(--indigo-7) }
+.rail-toggle:hover { background:var(--wash); color:var(--violet-11); border-color:var(--violet-7) }
 .rail-tooltip {
   position:fixed; transform:translateY(-50%); z-index:4000; pointer-events:none;
-  padding:6px 10px; border-radius:7px; font-size:12px; font-weight:550; white-space:nowrap;
-  background:var(--ink); color:var(--base); box-shadow:var(--shadow16)
+  padding:6px 11px; border-radius:8px; font-size:12px; font-weight:550; white-space:nowrap;
+  background:var(--grad-brand); color:#fff; box-shadow:var(--glow)
 }
 .navigation button { position:relative; isolation:isolate }
-.navigation button i { position:absolute; inset:0; z-index:-1; border-radius:inherit; background:var(--indigo-4) }
-.rail .chosen { color:var(--blue); font-weight:650 }
-.rail .import { color:white; background:var(--solid); font-weight:600; margin-bottom:22px; justify-content:center; box-shadow:0 3px 8px #2546c721 }
-.rail .import:hover { color:white; background:var(--hover) }
+.navigation button i {
+  position:absolute; inset:0; z-index:-1; border-radius:inherit;
+  background:linear-gradient(90deg,var(--h4,var(--indigo-4)),transparent);
+  box-shadow:inset 3px 0 0 var(--h9,var(--indigo-9))
+}
+.rail .chosen { color:var(--h11,var(--blue)); font-weight:650 }
+.rail .import {
+  color:white; background:var(--grad-brand); background-size:160% 100%; background-position:0 0;
+  font-weight:600; margin-bottom:20px; padding:11px 14px; justify-content:center;
+  box-shadow:var(--glow); overflow:hidden
+}
+.rail .import svg { background:transparent; color:white; padding:0; width:19px; height:19px }
+.rail .import::after {
+  content:''; position:absolute; inset:0 auto 0 0; width:46%; pointer-events:none;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.32),transparent);
+  transform:translateX(-120%) skewX(-20deg)
+}
+.rail .import:hover { color:white; background-position:100% 0; transform:translateY(-1px) }
+.rail .import:hover::after { animation:pt-sheen .8s var(--ease-out) }
 .bottom { padding:12px 0; border-top:1px solid var(--line); flex:none }
 .bottom kbd { margin-left:auto; color:var(--muted) }
-.reader.collapsed { --rail-width:66px }
+.reader.collapsed { --rail-width:68px }
 .reader.collapsed .rail { padding:0 9px }
 .reader.collapsed .rail :is(span,kbd) { display:none }
 .reader.collapsed .rail :is(.navigation button,.bottom button,.brand) { justify-content:center; padding-inline:0 }
+.grad-warm { background:var(--grad-warm) !important; background-size:160% 100% !important }
+.grad-cool { background:var(--grad-cool) !important; background-size:160% 100% !important }
+.grad-warm:not(:disabled):hover { box-shadow:0 6px 20px -4px color-mix(in srgb,var(--pink-9) 48%,transparent) }
+.grad-cool:not(:disabled):hover { box-shadow:0 6px 20px -4px color-mix(in srgb,var(--cyan-9) 48%,transparent) }
 .workspace { min-width:0 }
 .workspace header { position:sticky; top:0; gap:10px }
 .workspace header strong { font-size:17px; font-weight:630; letter-spacing:-.2px }
@@ -1089,50 +1133,75 @@ async function openGraph(sample = false) {
   position:absolute; left:0; right:0; bottom:-1px; height:2px; overflow:hidden; background:var(--wash); pointer-events:none
 }
 .top-progress::after {
-  content:''; position:absolute; inset:0 auto 0 0; width:36%;
-  background:var(--solid); border-radius:999px
+  content:''; position:absolute; inset:0 auto 0 0; width:38%;
+  background:var(--grad-brand); border-radius:999px
 }
 .status-pill {
   position:fixed; right:20px; bottom:20px; z-index:3100;
   display:flex; align-items:center; gap:10px; max-width:min(420px,calc(100vw - 32px));
-  padding:10px 14px; border-radius:12px; background:var(--elevated);
-  border:1px solid var(--border); box-shadow:var(--shadow16);
+  padding:10px 14px; border-radius:12px;
+  background:linear-gradient(var(--elevated),var(--elevated)) padding-box,var(--grad-brand) border-box;
+  border:1px solid transparent; box-shadow:var(--shadow16);
   color:var(--ink); font-size:13px
 }
 .status-pill .status-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.status-pill progress { width:84px; height:5px; accent-color:var(--solid); flex:none }
+.status-pill progress { width:84px; height:5px; accent-color:var(--violet-9); flex:none }
 .status-pill button { padding:4px 9px; font-size:12px; border:1px solid var(--border); background:var(--surface); white-space:nowrap }
-.status-pill svg { color:var(--blue) }
+.status-pill svg { color:var(--violet-11) }
 .drop-zone {
-  position:fixed; inset:12px; z-index:20; color:var(--blue); pointer-events:none;
-  background:color-mix(in srgb,var(--base) 87%,transparent);
-  backdrop-filter:blur(6px); text-align:center; padding:24px;
+  position:fixed; inset:12px; z-index:20; color:var(--violet-11); pointer-events:none;
+  background:color-mix(in srgb,var(--base) 85%,transparent);
+  backdrop-filter:blur(8px); text-align:center; padding:24px;
   display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px;
-  font-size:16px; border:2px dashed var(--indigo-8); border-radius:20px
+  font-size:16px; font-weight:600; border:2px dashed var(--violet-8); border-radius:20px
 }
 @media(prefers-reduced-motion:no-preference) {
   .status-pill .spin { animation:spin .9s linear infinite }
+  .status-pill { animation:pt-pop var(--dur-2) var(--ease-spring) }
+  .rail-tooltip { animation:pt-pop var(--dur-2) var(--ease-out) }
+  .drop-zone { animation:pt-pop var(--dur-2) var(--ease-out) }
+  .drop-zone svg { animation:pt-float 1.6s ease-in-out infinite }
   .top-progress::after { animation:pt-indeterminate 1.25s ease-in-out infinite }
+  .ai-glass-popover { animation:pt-pop var(--dur-3) var(--ease-spring); transform-origin:top left }
+  .glass-head svg { animation:pt-twinkle 2.4s ease-in-out infinite }
+  .pdf-reader-overlay { animation:pt-rise-clean var(--dur-3) var(--ease-out) }
 }
 @keyframes pt-indeterminate { from { transform:translateX(-110%) } to { transform:translateX(300%) } }
 @keyframes spin { to {transform:rotate(360deg)} }
 article,[role=alert] { max-width:954px; margin:36px auto 0; padding:0 var(--page-pad) 28px; overflow-wrap:anywhere }
 article { font-size:16px; line-height:1.85 }
-.titleblock { text-align:center; border-bottom:1px solid var(--line); margin-bottom:30px; padding-bottom:20px }
+.titleblock { position:relative; text-align:center; border-bottom:1px solid color-mix(in srgb,var(--line) 75%,transparent); margin-bottom:30px; padding-bottom:24px }
+.titleblock::after {
+  content:''; position:absolute; left:50%; bottom:-2px; transform:translateX(-50%);
+  width:72px; height:3px; border-radius:999px; background:var(--grad-brand)
+}
 .titleblock h1 { font:650 clamp(27px,3vw,38px)/1.3 var(--serif); letter-spacing:-.6px; margin:14px 0 18px }
 .authors-row,.institutions-row { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 10px }
 .authors-row,.authors,.link { color:var(--blue) }
 .institutions-row { margin:10px auto 12px; font-size:14px; color:var(--muted) }
 .keywords-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px }
 .explain-chip {
-  padding:3px 10px; border-radius:999px; font-size:14px; line-height:1.45;
-  color:var(--blue); background:color-mix(in srgb,var(--wash) 65%,transparent);
-  border:1px solid transparent; transition:background-color var(--durationFast),border-color var(--durationFast)
+  padding:3px 11px; border-radius:999px; font-size:14px; line-height:1.45;
+  color:var(--blue); background:color-mix(in srgb,var(--wash) 72%,transparent);
+  border:1px solid transparent;
+  transition:background-color var(--dur-2) var(--ease-out),border-color var(--dur-2) var(--ease-out),transform var(--dur-2) var(--ease-spring),box-shadow var(--dur-2) var(--ease-out)
 }
 .explain-chip:hover,.explain-chip[aria-expanded=true] {
-  background:var(--wash); border-color:var(--indigo-7); color:var(--blue)
+  background:var(--wash); border-color:var(--indigo-7); color:var(--blue);
+  transform:translateY(-2px); box-shadow:0 6px 14px -8px color-mix(in srgb,var(--indigo-9) 60%,transparent)
 }
-.keyword-chip { font-size:13.5px }
+/* 关键词胶囊循环使用 6 种色相 */
+.keyword-chip { font-size:13.5px; color:var(--c11,var(--violet-11)); background:var(--c3,var(--violet-3)) }
+.keyword-chip:nth-child(6n+1) { --c3:var(--violet-3); --c9:var(--violet-9); --c11:var(--violet-11) }
+.keyword-chip:nth-child(6n+2) { --c3:var(--cyan-3); --c9:var(--cyan-9); --c11:var(--cyan-11) }
+.keyword-chip:nth-child(6n+3) { --c3:var(--pink-3); --c9:var(--pink-9); --c11:var(--pink-11) }
+.keyword-chip:nth-child(6n+4) { --c3:var(--amber-3); --c9:var(--amber-9); --c11:var(--amber-11) }
+.keyword-chip:nth-child(6n+5) { --c3:var(--teal-3); --c9:var(--teal-9); --c11:var(--teal-11) }
+.keyword-chip:nth-child(6n+6) { --c3:var(--indigo-3); --c9:var(--indigo-9); --c11:var(--indigo-11) }
+.keyword-chip:hover,.keyword-chip[aria-expanded=true] {
+  background:var(--c3); border-color:var(--c9); color:var(--c11);
+  box-shadow:0 6px 14px -8px color-mix(in srgb,var(--c9) 65%,transparent)
+}
 .prose-measure { max-width:72ch }
 .mono-num { font-variant-numeric:tabular-nums }
 .sk-line { height:13px; width:100% }
@@ -1183,8 +1252,8 @@ article { font-size:16px; line-height:1.85 }
   box-shadow:0 18px 44px rgba(0,0,0,.45), 0 1px 0 rgba(255,255,255,.08) inset
 }
 .glass-head { display:flex; align-items:center; gap:7px; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid color-mix(in srgb,var(--line) 65%,transparent) }
-.glass-head svg { color:var(--blue) }
-.glass-kind { font-size:11px; font-weight:600; color:var(--blue); background:var(--wash); padding:2px 7px; border-radius:999px; flex:none }
+.glass-head svg { color:var(--pink-9) }
+.glass-kind { font-size:11px; font-weight:600; color:#fff; background:var(--grad-brand); padding:2px 8px; border-radius:999px; flex:none }
 .glass-head strong { flex:1; min-width:0; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .glass-close { width:26px; height:26px; border-radius:999px }
 .glass-body { font-size:13.5px; line-height:1.72; color:var(--text) }
@@ -1192,11 +1261,16 @@ article { font-size:16px; line-height:1.85 }
 .glass-skeleton { display:flex; flex-direction:column; gap:8px; padding:2px 0 }
 article h2 { margin:26px 0 14px }
 dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:15px 22px }
-dt { color:var(--ink); font-weight:650; font-size:15px }
+dt { color:var(--ink); font-weight:650; font-size:15px; display:flex; align-items:center; gap:8px; height:fit-content }
+dt::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--grad-brand); flex:none }
 dd { margin:0; color:var(--text) }
-.actions { flex-wrap:wrap; padding:17px 0; border-block:1px solid var(--line); margin:30px 0; gap:6px }
-.actions button,.actions a,.link { font-size:14px; border-radius:8px; padding:6px 8px; text-align:left }
-.actions a:hover { background:var(--wash) }
+.actions { flex-wrap:wrap; padding:17px 0; border-block:1px solid var(--line); margin:30px 0; gap:8px }
+.actions button,.actions a,.link { font-size:14px; border-radius:8px; padding:6px 10px; text-align:left; transition:background-color var(--dur-2) var(--ease-out),color var(--dur-1) var(--ease-out) }
+.actions a:hover { background:var(--wash); text-decoration:none }
+.actions > :nth-child(1):hover { background:var(--cyan-3); color:var(--cyan-11) }
+.actions > :nth-child(2):hover { background:var(--violet-3); color:var(--violet-11) }
+.actions > :nth-child(3):hover { background:var(--teal-3); color:var(--teal-11) }
+.actions > :nth-child(4):hover { background:var(--indigo-3); color:var(--indigo-11) }
 .contribution-box {
   padding:16px 20px; background:var(--amber-2); border-radius:0 12px 12px 0;
   border-left:3px solid var(--amber-8); margin:14px 0; color:var(--text); line-height:1.9
@@ -1210,8 +1284,21 @@ dd { margin:0; color:var(--text) }
 }
 .ref-box:hover { background:var(--wash); border-color:var(--blue) }
 .bibliography { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:32px; margin:24px 0 }
-.citation { width:100%; align-items:baseline; text-align:left; font-size:14px; line-height:1.55; border-top:1px solid var(--line); border-radius:0; padding:12px 4px }
-.citation span:first-child { color:var(--blue); min-width:26px }
+.citation {
+  width:100%; align-items:baseline; text-align:left; font-size:14px; line-height:1.55;
+  border-top:1px solid var(--line); border-radius:0 8px 8px 0; padding:12px 6px;
+  transition:transform var(--dur-2) var(--ease-out),background-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out)
+}
+.citation:hover {
+  transform:translateX(4px);
+  background:linear-gradient(90deg,var(--violet-2),transparent);
+  box-shadow:inset 2px 0 0 var(--violet-9); color:var(--ink)
+}
+.citation span:first-child {
+  display:inline-flex; justify-content:center; align-items:center;
+  color:var(--violet-11); background:var(--violet-3);
+  border-radius:6px; padding:1px 6px; min-width:28px; font-size:12px; font-weight:600; flex:none
+}
 .citation span:last-child { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .pdf-reader-overlay { position:fixed; inset:0; z-index:3000; background:var(--base); display:flex; flex-direction:column }
 .pdf-reader-bar { height:48px; flex:none; padding-inline:12px; gap:12px }
