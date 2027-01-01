@@ -3,7 +3,7 @@ import { notice } from './labels'
 import { ref, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { marked } from 'marked'
 import katex from 'katex'
-import { Plus, Mic, Square, ArrowUp, X, Sparkles, ArrowUpRight, Copy, Lightbulb, Cpu, FlaskConical } from '@lucide/vue'
+import { Plus, Mic, Square, ArrowUp, X, Sparkles, ArrowUpRight, Copy, Lightbulb, Cpu, FlaskConical, Quote } from '@lucide/vue'
 
 const starterPrompts = [
   { icon: Lightbulb, tag: '核心问题', text: '这篇论文解决了什么问题？', hue: 'indigo' },
@@ -15,6 +15,7 @@ const props = defineProps({ job: String })
 const messages = ref([]),
   question = ref(''),
   files = ref([]),
+  pendingQuotes = ref([]),
   error = ref('')
 const waiting = ref(false),
   recording = ref(false),
@@ -46,9 +47,16 @@ async function copy(i) {
     setTimeout(()=>copied.value=-1,1500)
   } catch { error.value = '复制失败，请手动选择文字' }
 }
-function pages(text) {
-  const matches = text.matchAll(/第\s*(\d+)\s*页|\b(?:p\.|page)\s*(\d+)\b/gi)
-  return [...new Set([...matches].map(m=>Number(m[1] || m[2])).filter(n=>n>0))]
+/* 将多段引用合并为紧凑摘要（如「引用 2 段原文 · 第 3、5 页」），避免大段原文堆积在对话中 */
+function quoteBadge(list) {
+  if (!list.length) return ''
+  const nums = [...new Set(list.map(q => q.page).filter(Boolean))].sort((a, b) => a - b)
+  const count = list.length === 1 ? '引用原文' : `引用 ${list.length} 段原文`
+  return nums.length ? `${count} · 第 ${nums.join('、')} 页` : count
+}
+function parseUserMessage(content) {
+  const m = String(content || '').match(/^\[\[QUOTE:([^\]]+)\]\]\n?([\s\S]*)$/)
+  return m ? { quote: m[1], body: m[2] } : { quote: '', body: content }
 }
 // 标准 Markdown（marked）+ 标准 LaTeX 数学公式（KaTeX）+ 代码块一键复制 + 行内可点击页码徽章渲染器。
 const mdRenderer = new marked.Renderer()
@@ -125,22 +133,28 @@ function autoResize() {
   el.style.height = 'auto'
   el.style.height = Math.min(el.scrollHeight, 112) + 'px'
 }
-// 选区写进草稿，保留已有问题，由用户确定是否发送。
+// 选区合并存入引用区，不将大段原文直接塞进输入框和对话气泡。
 function quote(quotes) {
   if (waiting.value) {
     error.value = '请等当前回答结束后再引用。'
     return
   }
-  const excerpt = quotes.map(({page,text}) =>
-    (page ? ('第 '+page+' 页')+' · ' : '')+'“'+text.trim()+'”')
-  const draft = [question.value.trim(), ...excerpt].filter(Boolean).join('\n')+'\n'
-  if (draft.length > 4000) {
-    error.value = '引用后会超过 4000 字，请缩短选区。'
+  const incoming = quotes
+    .map(({ page, text }) => ({ page: Number(page) || 0, text: String(text || '').trim() }))
+    .filter(q => q.text)
+  if (!incoming.length) return
+  const next = [...pendingQuotes.value]
+  for (const item of incoming) {
+    if (!next.some(x => x.page === item.page && x.text === item.text)) next.push(item)
+  }
+  const totalLen = next.reduce((n, q) => n + q.text.length + 12, 0) + question.value.length
+  if (totalLen > 3900) {
+    error.value = '引用内容过长（超过 4000 字上限），请缩短选区。'
     return
   }
-  question.value = draft
+  pendingQuotes.value = next
   error.value = ''
-  nextTick(() => { autoResize(); input.value?.focus() })
+  nextTick(() => input.value?.focus())
 }
 defineExpose({ quote })
 function add(list) {
@@ -176,17 +190,31 @@ async function scroll(force = false) {
 }
 async function send() {
   if (restoring.value || waiting.value || recording.value || transcribing.value) return
-  const text = question.value.trim() || (files.value.length ? '请结合论文解读附件里的内容。' : '')
-  if (!text || text.length > 4000) return
+  const userText = question.value.trim()
+    || (pendingQuotes.value.length ? '请结合论文解释引用的内容。' : '')
+    || (files.value.length ? '请结合论文解读附件里的内容。' : '')
+  if (!userText) return
+  const sentQuotes = [...pendingQuotes.value]
+  // 合并多段引用内容发给大模型作为上下文，界面气泡只展示紧凑引用标签。
+  const quotePayload = sentQuotes.length
+    ? '【引用原文】\n' + sentQuotes.map(q => (q.page ? `第 ${q.page} 页：` : '') + q.text).join('\n') + '\n\n【提问】\n' + userText
+    : userText
+  if (quotePayload.length > 4000) {
+    error.value = '提问与引用总长超过 4000 字，请精简后再发送。'
+    return
+  }
   const body = new FormData()
-  body.append('question', text)
+  body.append('question', quotePayload)
   body.append('history', JSON.stringify(messages.value.slice(-10)))
   body.append('stream', 'true')
   for (const file of files.value) body.append('files', file)
-  const content = [text, ...files.value.map((f) => '附件 · ' + f.name)].join('\n')
+  const badge = quoteBadge(sentQuotes)
+  const displayBody = [userText, ...files.value.map((f) => '附件 · ' + f.name)].join('\n')
+  const content = badge ? `[[QUOTE:${badge}]]\n${displayBody}` : displayBody
   messages.value.push({ role: 'user', content })
   const assistantIndex = messages.value.push({ role: 'assistant', content: '' }) - 1
   question.value = error.value = ''
+  pendingQuotes.value = []
   nextTick(autoResize)
   waiting.value = true
   scroll(true)
@@ -235,8 +263,9 @@ async function send() {
   } catch (e) {
     messages.value.splice(assistantIndex, 1)
     messages.value.pop()
-    question.value = text
-    error.value = e.name==='AbortError' ? '已停止，问题和附件已保留' : notice(e.message)
+    question.value = userText
+    pendingQuotes.value = sentQuotes
+    error.value = e.name==='AbortError' ? '已停止，问题和引用已保留' : notice(e.message)
   } finally {
     waiting.value = false
     scroll()
@@ -314,7 +343,12 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div v-for="(m, i) in messages" :key="i" :class="m.role">
-        <template v-if="m.role==='user'">{{ m.content }}</template>
+        <template v-if="m.role==='user'">
+          <span v-if="parseUserMessage(m.content).quote" class="msg-quote-badge">
+            <Quote :size="12"/>{{ parseUserMessage(m.content).quote }}
+          </span>
+          <span class="msg-user-text">{{ parseUserMessage(m.content).body }}</span>
+        </template>
         <template v-else>
           <div v-if="waiting && i === messages.length - 1" class="stream-status" role="status" aria-live="polite">
             <i class="pulse-dot" aria-hidden="true"></i>
@@ -323,9 +357,8 @@ onBeforeUnmount(() => {
           <div v-if="m.content" class="md-body" v-html="renderMarkdown(m.content)"></div>
           <div v-else-if="waiting" class="typing-dots" aria-label="正在生成回答"><i></i><i></i><i></i></div>
           <div class="answer-actions" v-if="m.content && (!waiting || i < messages.length - 1)">
-            <button v-for="n in pages(m.content)" :key="n" @click="emit('page',n)">{{ ('第 '+n+' 页') }}</button>
             <button title="复制回答" @click="copy(i)"><Copy :size="13"/>{{copied===i?'已复制':'复制'}}</button>
-            <button @click="question=messages[i-1]?.content.split(/\n(?:附件|File) · /)[0]||'';input.focus()">再次提问</button>
+            <button @click="question=parseUserMessage(messages[i-1]?.content).body.split(/\n(?:附件|File) · /)[0]||'';input.focus()">再次提问</button>
           </div>
         </template>
       </div>
@@ -333,6 +366,11 @@ onBeforeUnmount(() => {
     <button v-if="!autoScroll && messages.length" type="button" class="jump-bottom" @click="scroll(true)">↓ 最新内容</button>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="composer">
+      <div v-if="pendingQuotes.length" class="quote-bar">
+        <Quote :size="14"/>
+        <span>{{ quoteBadge(pendingQuotes) }}</span>
+        <button type="button" title="移除引用" aria-label="移除引用" :disabled="waiting" @click="pendingQuotes = []"><X :size="14"/></button>
+      </div>
       <button :title="'移除附件'+' '+f.name" v-for="(f, i) in files" :key="i" class="file" :disabled="waiting" @click="files.splice(i, 1)">
         {{ f.name }}<X :size="14" />
       </button>
@@ -379,7 +417,7 @@ onBeforeUnmount(() => {
         <button
           v-if="!waiting" title="发送"
           class="send"
-          :disabled="waiting || recording || transcribing || (!question.trim() && !files.length)"
+          :disabled="waiting || recording || transcribing || (!question.trim() && !files.length && !pendingQuotes.length)"
           @click="send"
         >
           <ArrowUp :size="16" />
@@ -504,6 +542,9 @@ onBeforeUnmount(() => {
   .user, .assistant { animation: pt-rise-clean var(--dur-2) var(--ease-out) }
 }
 .user {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   background: var(--grad-brand);
   color: #fff;
   padding: 10px 14px;
@@ -513,6 +554,34 @@ onBeforeUnmount(() => {
   margin-left: auto;
   box-shadow: 0 4px 14px -6px color-mix(in srgb,var(--violet-9) 55%,transparent);
 }
+.msg-quote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  background: rgba(255,255,255,.2);
+  color: #fff;
+}
+.msg-user-text { white-space: pre-wrap }
+.quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 9px;
+  background: var(--violet-3);
+  color: var(--violet-11);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.quote-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.quote-bar button { padding: 2px; border-radius: 6px; color: var(--violet-11) }
+.quote-bar button:hover { background: var(--violet-4) }
 .composer {
   border: 1px solid var(--border);
   box-shadow:var(--shadow4);

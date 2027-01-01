@@ -5,15 +5,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { motion, useReducedMotion } from 'motion-v'
 import NumberFlow from '@number-flow/vue'
 import { toast } from 'vue-sonner'
-import { init, use, graphic } from 'echarts/core'
-import { BarChart } from 'echarts/charts'
-import { GridComponent } from 'echarts/components'
-import { SVGRenderer } from 'echarts/renderers'
-import { dark, prefs } from './preferences'
+import { prefs } from './preferences'
 import { ToggleGroupRoot, ToggleGroupItem } from 'reka-ui'
-import { LayoutGrid, List, FileText, Pin, Search, Plus, ChevronDown, ChevronRight, ChevronLeft, ChevronsLeft, ChevronsRight, Inbox, RefreshCw, Rows3, Rows2, ChartColumn, ArrowUpDown, ArrowUp, ArrowDown } from '@lucide/vue'
-
-use([BarChart, GridComponent, SVGRenderer])
+import { LayoutGrid, List, FileText, Pin, Search, Plus, ChevronDown, ChevronRight, ChevronLeft, ChevronsLeft, ChevronsRight, Inbox, ArrowUpDown, ArrowUp, ArrowDown } from '@lucide/vue'
 
 const props = defineProps({ mode: { type: String, required: true } })
 const emit = defineEmits(['open','upload'])
@@ -78,8 +72,6 @@ function fmtFull(ts) {
 
 const filterQ = ref(''),
   quickFilter = ref('all'),
-  yearFilter = ref(''),
-  statsOpen = ref(false),
   scrolled = ref(false),
   selected = ref([]),
   menu = ref(),
@@ -93,11 +85,10 @@ const filterTabs = computed(() => [
   { id: 'read', label: '已读', count: items.value.filter(x => x.status === '已读').length, hue: 'teal' },
   { id: 'unread', label: '未读', count: items.value.filter(x => x.status !== '已读').length, hue: 'indigo' },
 ])
-const hasActiveFilter = computed(() => Boolean(filterQ.value.trim() || (isSaved.value && (quickFilter.value !== 'all' || yearFilter.value))))
+const hasActiveFilter = computed(() => Boolean(filterQ.value.trim() || (isSaved.value && quickFilter.value !== 'all')))
 function clearFilters() {
   filterQ.value = ''
   quickFilter.value = 'all'
-  yearFilter.value = ''
 }
 const filtered = computed(() => {
   const q = filterQ.value.trim().toLowerCase()
@@ -106,7 +97,6 @@ const filtered = computed(() => {
       if (quickFilter.value === 'pinned' && !x.pinned) return false
       if (quickFilter.value === 'read' && x.status !== '已读') return false
       if (quickFilter.value === 'unread' && x.status === '已读') return false
-      if (yearFilter.value && String(x.year || '') !== yearFilter.value) return false
     }
     return [x.title, x.doi, x.venue, ...x.authors, isSaved.value ? x.note : ''].join(' ').toLowerCase().includes(q)
   })
@@ -126,88 +116,6 @@ const filtered = computed(() => {
     })
   return list
 })
-/* 文献微看板：统计已读率、置顶数与按发表年份分布 */
-const shelfStats = computed(() => {
-  const total = items.value.length
-  const readCount = items.value.filter(x => x.status === '已读').length
-  const pinnedCount = items.value.filter(x => x.pinned).length
-  const totalSec = items.value.reduce((n, x) => n + Number(x.read_seconds || 0), 0)
-  const map = new Map()
-  for (const x of items.value) {
-    const y = String(x.year || '').match(/\d{4}/)?.[0]
-    if (y) map.set(y, (map.get(y) || 0) + 1)
-  }
-  const years = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-10)
-  return {
-    total,
-    readCount,
-    pinnedCount,
-    readRate: total ? Math.round((readCount / total) * 100) : 0,
-    totalSec,
-    years,
-  }
-})
-const statsChartHost = ref(), hoverYear = ref(null)
-let statsChart, statsObserver
-function disposeStatsChart() {
-  statsObserver?.disconnect()
-  statsObserver = null
-  statsChart?.dispose()
-  statsChart = null
-}
-function drawStatsChart() {
-  if (!statsOpen.value || !isSaved.value || !statsChartHost.value || !shelfStats.value.years.length) {
-    disposeStatsChart()
-    return
-  }
-  if (!statsChart) {
-    statsChart = init(statsChartHost.value, null, { renderer: 'svg' })
-    statsChart.on('mouseover', e => { hoverYear.value = shelfStats.value.years[e.dataIndex] || null })
-    statsChart.on('mouseout', () => { hoverYear.value = null })
-    statsChart.on('click', e => {
-      const picked = shelfStats.value.years[e.dataIndex]?.[0] || ''
-      yearFilter.value = yearFilter.value === picked ? '' : picked
-    })
-    statsObserver = new ResizeObserver(() => statsChart?.resize())
-    statsObserver.observe(statsChartHost.value)
-  }
-  const css = getComputedStyle(statsChartHost.value)
-  const c9 = css.getPropertyValue('--cyan-9').trim() || '#00a2c7'
-  const i8 = css.getPropertyValue('--indigo-8').trim() || '#8da4ef'
-  const p9 = css.getPropertyValue('--pink-9').trim() || '#d6409f'
-  const v9 = css.getPropertyValue('--violet-9').trim() || '#6e56cf'
-  const labelColor = css.getPropertyValue('--text').trim() || '#334155'
-  const inkColor = css.getPropertyValue('--ink').trim() || '#0f172a'
-  const normalGrad = new graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: c9 }, { offset: 1, color: i8 }])
-  const activeGrad = new graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: p9 }, { offset: 1, color: v9 }])
-  const pairs = shelfStats.value.years
-  statsChart.setOption({
-    animationDuration: 240,
-    animation: !matchMedia('(prefers-reduced-motion: reduce)').matches,
-    grid: { top: 22, left: 8, right: 8, bottom: 20 },
-    xAxis: {
-      type: 'category',
-      data: pairs.map(([y]) => y),
-      axisLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { fontSize: 11, fontWeight: 500, color: labelColor, margin: 6 },
-    },
-    yAxis: { type: 'value', show: false, max: v => Math.max(1, v.max) },
-    series: [{
-      type: 'bar',
-      barMaxWidth: 34,
-      itemStyle: { borderRadius: [6, 6, 1, 1] },
-      label: { show: true, position: 'top', distance: 4, fontSize: 11, fontWeight: 600, color: inkColor },
-      emphasis: { itemStyle: { color: activeGrad } },
-      data: pairs.map(([y, count]) => ({
-        value: count,
-        itemStyle: { color: yearFilter.value === y ? activeGrad : normalGrad },
-      })),
-    }],
-  })
-}
-watch([statsOpen, shelfStats, yearFilter, dark, isSaved], () => nextTick(drawStatsChart))
-onBeforeUnmount(disposeStatsChart)
 function onTableScroll() {
   closePopups()
   scrolled.value = (table.value?.scrollTop || 0) > 2
@@ -237,7 +145,7 @@ function order(key) {
   ascending.value = sort.value === key ? !ascending.value : key === 'title'
   sort.value = key
 }
-watch([filterQ, quickFilter, yearFilter], () => {
+watch([filterQ, quickFilter], () => {
   page.value = 1
   selected.value = []
 })
@@ -504,6 +412,7 @@ async function clearAllHistory() {
   <div class="shelf" @keydown.esc="closePopups(true)">
     <div class="collection" :class="{ grid, compact: prefs.density === 'compact' }">
     <div class="toolshelf">
+      <label class="shelf-search"><Search :size="16"/><input aria-label="筛选文献" v-model="filterQ" type="search" :placeholder="isSaved?'标题、作者、DOI 或备注':'搜索阅读历史'"/></label>
       <ToggleGroupRoot v-if="isSaved" type="single" class="views" aria-label="文献视图"
         :model-value="prefs.libraryView" @update:model-value="value => { if (value) prefs.libraryView = value }">
         <ToggleGroupItem value="grid" title="图标视图" aria-label="图标视图">
@@ -517,44 +426,7 @@ async function clearAllHistory() {
           <List :size="17"/><span>列表</span>
         </ToggleGroupItem>
       </ToggleGroupRoot>
-      <button v-if="!grid" class="density-btn" :aria-pressed="prefs.density === 'compact'"
-        :title="prefs.density === 'compact' ? '切换为舒适行距' : '切换为紧凑行距'"
-        @click="prefs.density = prefs.density === 'compact' ? 'comfortable' : 'compact'">
-        <component :is="prefs.density === 'compact' ? Rows3 : Rows2" :size="16"/>
-      </button>
-      <button v-if="isSaved" class="stats-toggle" :aria-pressed="statsOpen"
-        :title="statsOpen ? '收起文献统计看板' : '展开文献统计看板'" @click="statsOpen = !statsOpen">
-        <ChartColumn :size="15"/><span>统计</span>
-      </button>
-      <button title="刷新列表" @click="load"><RefreshCw :size="15"/></button>
       <button v-if="!isSaved" class="btn-outline" :class="{danger:confirmClearAll}" :disabled="clearing||!items.length" @click="clearAllHistory">{{confirmClearAll?'确认清除全部记录？':'一键清除阅读历史'}}</button>
-      <label class="shelf-search"><Search :size="16"/><input aria-label="筛选文献" v-model="filterQ" type="search" :placeholder="isSaved?'标题、作者、DOI 或备注':'搜索阅读历史'"/></label>
-    </div>
-    <div v-if="isSaved && statsOpen" class="stats-panel pt-stagger" style="--i:0">
-      <div class="stats-kpi">
-        <div class="kpi-head">
-          <strong>馆藏概览</strong>
-          <button v-if="yearFilter" type="button" class="year-clear" @click="yearFilter = ''">年份：{{ yearFilter }} ×</button>
-        </div>
-        <div class="kpi-nums">
-          <div><b class="kpi-val"><NumberFlow :value="shelfStats.total"/></b><small>总馆藏</small></div>
-          <div><b class="kpi-val teal"><NumberFlow :value="shelfStats.readCount"/></b><small>已读</small></div>
-          <div><b class="kpi-val amber"><NumberFlow :value="shelfStats.pinnedCount"/></b><small>已置顶</small></div>
-        </div>
-        <div class="read-meter">
-          <div class="read-meter-head"><span>已读进度</span><b><NumberFlow :value="shelfStats.readRate"/>%</b></div>
-          <div class="read-bar"><span :style="{ width: shelfStats.readRate + '%' }"></span></div>
-        </div>
-      </div>
-      <div class="stats-chart-box">
-        <div class="kpi-head">
-          <strong>发表年份分布</strong>
-          <small v-if="hoverYear">{{ hoverYear[0] }} 年 · {{ hoverYear[1] }} 篇（点击筛选）</small>
-          <small v-else-if="shelfStats.years.length">点击柱体按年份筛选</small>
-        </div>
-        <div v-if="shelfStats.years.length" ref="statsChartHost" class="stats-chart" aria-label="馆藏发表年份分布"></div>
-        <p v-else class="stats-empty">暂无可统计的发表年份</p>
-      </div>
     </div>
     <div v-if="selected.length" class="batch">
       <input v-if="grid" type="checkbox" aria-label="全选本页" :checked="!!rows.length && marked===rows.length"
@@ -828,7 +700,9 @@ select {
   color: inherit;
   font: inherit;
 }
-.toolshelf label.shelf-search { margin-left:auto; flex:1; max-width:340px; flex-wrap:nowrap }
+/* 搜索在左、视图切换/清空按钮在右，符合桌面端操作习惯 */
+.toolshelf label.shelf-search { flex:1; max-width:360px; flex-wrap:nowrap }
+.toolshelf .views, .toolshelf .btn-outline { margin-left:auto }
 .toolshelf label input {
   width: 100%;
   min-width: 95px;
@@ -980,41 +854,6 @@ thead.stuck { box-shadow:0 6px 18px -10px rgba(15,23,42,.24) }
 .sort-btn.active { color:var(--violet-11) }
 .sort-idle { opacity:.68; color:var(--text); transition:opacity var(--dur-1) var(--ease-out) }
 .sort-btn:hover .sort-idle { opacity:1 }
-.stats-toggle {
-  height:36px; padding:0 11px !important; border:1px solid var(--line); border-radius:9px;
-  background:var(--surface); color:var(--text); font-size:13px; font-weight:550; gap:6px
-}
-.stats-toggle:hover,.stats-toggle[aria-pressed=true] {
-  border-color:var(--violet-8); background:var(--violet-3); color:var(--violet-11)
-}
-/* 文献统计微看板（可折叠） */
-.stats-panel {
-  display:grid; grid-template-columns:minmax(220px,300px) minmax(0,1fr); gap:16px;
-  padding:14px 18px; margin-bottom:12px; border-radius:14px;
-  background:linear-gradient(135deg,color-mix(in srgb,var(--violet-2) 85%,transparent),color-mix(in srgb,var(--cyan-2) 72%,transparent));
-  border:1px solid color-mix(in srgb,var(--violet-6) 55%,var(--line));
-}
-.kpi-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px }
-.kpi-head strong { font-size:13px; font-weight:650; color:var(--ink) }
-.kpi-nums { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:12px }
-.kpi-nums > div {
-  padding:8px 10px; border-radius:10px;
-  background:color-mix(in srgb,var(--base) 82%,transparent); border:1px solid var(--line)
-}
-.kpi-val { display:block; font-size:19px; line-height:1.25; font-weight:700; color:var(--violet-11); font-variant-numeric:tabular-nums }
-.kpi-val.teal { color:var(--teal-11) }
-.kpi-val.amber { color:var(--amber-11) }
-.read-meter-head { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-bottom:5px }
-.read-meter-head b { color:var(--violet-11); font-variant-numeric:tabular-nums }
-.read-bar { height:6px; border-radius:999px; background:var(--slate-4); overflow:hidden }
-.read-bar span { display:block; height:100%; border-radius:inherit; background:var(--grad-brand); transition:width var(--dur-3) var(--ease-out) }
-.stats-chart-box { display:flex; flex-direction:column; min-width:0 }
-.stats-chart { flex:1; min-height:92px; width:100% }
-.stats-empty { margin:auto; font-size:12.5px; color:var(--muted) }
-.year-clear {
-  padding:2px 8px !important; border-radius:999px; font-size:11.5px; font-weight:600;
-  background:var(--pink-3); color:var(--pink-11)
-}
 /* 快速状态筛选胶囊 */
 .quick-filters { display:flex; align-items:center; gap:4px; flex-wrap:wrap }
 .qf-chip {
@@ -1150,7 +989,6 @@ progress::-webkit-progress-value { background:var(--solid) }
   .sheet:hover img,.sheet:hover .record { transform:scale(1.02) }
 }
 @container (width < 740px) {
-  .stats-panel { grid-template-columns:1fr }
   table,thead,tbody { display:block }
   thead tr { background:var(--rail); display:flex; align-items:center; border-radius:8px }
   thead th { padding:6px; border:0 }
@@ -1184,7 +1022,7 @@ progress::-webkit-progress-value { background:var(--solid) }
   .batch { gap:8px }
 }
 @container (width < 520px) {
-  .views span,.stats-toggle span { display:none }
+  .views span { display:none }
   .tiles { grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 12px }
   .tile-title { font-size:13px }
   .record { font-size:9px; padding:10px }

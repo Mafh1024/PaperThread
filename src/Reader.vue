@@ -8,7 +8,6 @@ import { notice } from './labels'
 import Settings from './Settings.vue'
 import CommandPalette from './CommandPalette.vue'
 import Discovery from './Discovery.vue'
-import NumberFlow from '@number-flow/vue'
 import {
   LibraryBig, History, Globe, Copy, Settings as SettingsIcon, Moon, Sun, X, UploadCloud,
   Search,
@@ -22,9 +21,6 @@ import {
   BookOpen,
   PanelRight,
   Sparkles,
-  Calendar,
-  BookMarked,
-  Quote,
 } from '@lucide/vue'
 import ChatPanel from './ChatPanel.vue'
 import Platforms from './Platforms.vue'
@@ -894,17 +890,6 @@ async function openGraph(sample = false) {
           <p v-if="paper.institutions.length" class="institutions-row">
             <span v-for="(inst, idx) in paper.institutions" :key="idx">{{ inst }}</span>
           </p>
-          <div class="meta-badges" v-if="paper.year || paper.date || paper.refs?.length || later.length">
-            <span v-if="paper.year || paper.date" class="meta-pill pill-indigo">
-              <Calendar :size="13"/>{{ paper.year || String(paper.date).slice(0, 4) }}
-            </span>
-            <span v-if="paper.refs?.length" class="meta-pill pill-violet">
-              <BookMarked :size="13"/>参考文献 <NumberFlow :value="paper.refs.length"/>
-            </span>
-            <span v-if="later.length" class="meta-pill pill-cyan">
-              <Quote :size="13"/>施引文献 <span class="meta-num"><NumberFlow :value="later.length"/>{{ laterMore ? '+' : '' }}</span>
-            </span>
-          </div>
         </div>
         <dl class="pt-stagger" style="--i:1">
           <dt>摘要</dt>
@@ -1240,26 +1225,11 @@ async function openGraph(sample = false) {
 @keyframes spin { to {transform:rotate(360deg)} }
 article,[role=alert] { max-width:954px; margin:36px auto 0; padding:0 var(--page-pad) 28px; overflow-wrap:anywhere }
 article { font-size:16px; line-height:1.85 }
-.titleblock { position:relative; text-align:center; border-bottom:1px solid color-mix(in srgb,var(--line) 75%,transparent); margin-bottom:30px; padding-bottom:24px }
-.titleblock::after {
-  content:''; position:absolute; left:50%; bottom:-2px; transform:translateX(-50%);
-  width:72px; height:3px; border-radius:999px; background:var(--grad-brand)
-}
+.titleblock { text-align:center; border-bottom:1px solid var(--line); margin-bottom:30px; padding-bottom:20px }
 .titleblock h1 { font:650 clamp(27px,3vw,38px)/1.3 var(--serif); letter-spacing:-.6px; margin:14px 0 18px }
 .authors-row,.institutions-row { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 10px }
 .authors-row,.authors,.link { color:var(--blue) }
 .institutions-row { margin:10px auto 12px; font-size:14px; color:var(--muted) }
-.meta-badges {
-  display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:12px
-}
-.meta-pill {
-  display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:999px;
-  font-size:12.5px; font-weight:550; font-variant-numeric:tabular-nums
-}
-.meta-num { display:inline-flex; align-items:baseline }
-.pill-indigo { background:var(--indigo-3); color:var(--indigo-11) }
-.pill-violet { background:var(--violet-3); color:var(--violet-11) }
-.pill-cyan { background:var(--cyan-3); color:var(--cyan-11) }
 .keywords-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px }
 .explain-chip {
   padding:3px 11px; border-radius:999px; font-size:14px; line-height:1.45;
@@ -1342,8 +1312,8 @@ article { font-size:16px; line-height:1.85 }
 .glass-skeleton { display:flex; flex-direction:column; gap:8px; padding:2px 0 }
 article h2 { margin:26px 0 14px }
 dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:15px 22px }
-dt { color:var(--ink); font-weight:650; font-size:15px; display:flex; align-items:center; gap:8px; height:fit-content }
-dt::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--grad-brand); flex:none }
+dt { color:var(--ink); font-weight:650; font-size:15px; display:flex; align-items:center; height:fit-content }
+dt::after { content:'：' }
 dd { margin:0; color:var(--text) }
 .actions { flex-wrap:wrap; padding:17px 0; border-block:1px solid var(--line); margin:30px 0; gap:8px }
 .actions button,.actions a,.link { font-size:14px; border-radius:8px; padding:6px 10px; text-align:left; transition:background-color var(--dur-2) var(--ease-out),color var(--dur-1) var(--ease-out) }
